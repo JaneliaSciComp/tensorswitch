@@ -31,11 +31,14 @@ class PainteraConvertError(Exception):
 class Geometry:
     """A label array's place in the world, by axis name (nm)."""
     array_dir: str
-    axes: list                                # storage order, e.g. ['z', 'y', 'x']
-    shape: list
+    axes: list                                # the SPATIAL axes in storage order, e.g. ['z', 'y', 'x'] or ['x', 'y', 'z']
+    shape: list                               # the spatial shape, in `axes` order
     dtype: str
     scale_nm: dict = field(default_factory=dict)
     translation_nm: dict = field(default_factory=dict)
+    fixed: dict = field(default_factory=dict)             # a time or channel axis of the stored array and the one index taken from it, e.g. {'t': 40, 'c': 0}
+    full_axes: list = field(default_factory=list)         # every stored axis (spatial and t, c) in storage order; empty for a plain 3D array
+    driver: str = "zarr3"                                 # the tensorstore driver that opens the array: zarr3 or zarr (zarr 2)
 
 
 def _read(path):
@@ -43,31 +46,54 @@ def _read(path):
         return json.load(f)
 
 
-def read_geometry(array_dir):
-    """Axes, shape, dtype, scale and translation of `array_dir` (an `s0`-like array) from its parent group's OME multiscales.
-    The array's own flat attributes are never used: in the LSD sources they are raster units."""
-    array_dir = os.path.abspath(array_dir.rstrip("/"))
-    arr = _read(os.path.join(array_dir, "zarr.json"))
-    if arr.get("node_type") != "array":
-        raise PainteraConvertError("source_not_an_array", f"{array_dir} is not a zarr3 array")
+def _array_meta(array_dir):
+    """(shape, dtype name, driver, group attributes) of a zarr3 or zarr2 array and its parent group."""
     group_dir, name = os.path.split(array_dir)
-    gj = os.path.join(group_dir, "zarr.json")
-    if not os.path.isfile(gj):
-        raise PainteraConvertError("geometry_unknown", f"{group_dir} has no zarr.json with OME multiscales")
-    gattrs = _read(gj).get("attributes", {})
-    ms = (gattrs.get("ome", {}).get("multiscales") or [None])[0]
+    zj = os.path.join(array_dir, "zarr.json")
+    if os.path.isfile(zj):
+        arr = _read(zj)
+        if arr.get("node_type") != "array":
+            raise PainteraConvertError("source_not_an_array", f"{array_dir} is not a zarr array")
+        gj = os.path.join(group_dir, "zarr.json")
+        if not os.path.isfile(gj):
+            raise PainteraConvertError("geometry_unknown", f"{group_dir} has no zarr.json with OME multiscales")
+        return list(arr["shape"]), arr["data_type"], "zarr3", _read(gj).get("attributes", {})
+    za = os.path.join(array_dir, ".zarray")
+    if os.path.isfile(za):
+        arr = _read(za)
+        ga = os.path.join(group_dir, ".zattrs")
+        if not os.path.isfile(ga):
+            raise PainteraConvertError("geometry_unknown", f"{group_dir} has no .zattrs with multiscales")
+        import numpy as np
+        return list(arr["shape"]), np.dtype(arr["dtype"]).name, "zarr", _read(ga)
+    raise PainteraConvertError("source_not_an_array", f"{array_dir} is not a zarr array")
+
+
+def read_geometry(array_dir, timepoint=None, channel=0, any_time=False):
+    """Axes, shape, dtype, scale and translation of `array_dir` (an `s0`-like array, zarr 3 or zarr 2) from its parent group's OME multiscales.
+    The array's own flat attributes are never used: in the LSD sources they are raster units.
+    The array may carry a time axis `t` and a channel axis `c` besides x, y, z (a time-series crop): one index of each is taken (`timepoint`, `channel`) and
+    the geometry is the spatial one, in the array's own axis order. A time axis longer than one needs a timepoint (`timepoint_needed`) unless `any_time`
+    (only the place of the image matters, as for a raw image)."""
+    array_dir = os.path.abspath(array_dir.rstrip("/"))
+    shape, dtype, driver, gattrs = _array_meta(array_dir)
+    group_dir, name = os.path.split(array_dir)
+    ome = gattrs.get("ome") or {}
+    ms = ((ome.get("multiscales") or gattrs.get("multiscales")) or [None])[0]
     if not ms:
         raise PainteraConvertError("geometry_unknown", f"{group_dir} has no OME multiscales")
-    axes = [a["name"] for a in ms["axes"]]
-    if sorted(axes) != ["x", "y", "z"] or len(arr["shape"]) != 3:
-        raise PainteraConvertError("geometry_unknown", f"expected a 3D z/y/x array, got axes {axes} and shape {arr['shape']}")
+    full = [a["name"].lower() for a in ms["axes"]]
+    spatial = [a for a in full if a in ("x", "y", "z")]
+    if sorted(spatial) != ["x", "y", "z"] or len(full) != len(shape) or any(a not in ("x", "y", "z", "t", "c") for a in full) or len(set(full)) != len(full):
+        raise PainteraConvertError("geometry_unknown", f"expected a z/y/x array (a time and a channel axis are allowed), got axes {full} and shape {shape}")
     ds = next((d for d in ms["datasets"] if d["path"] == name), None)
     if ds is None:
         raise PainteraConvertError("geometry_unknown", f"dataset {name!r} is not in {group_dir}'s multiscales")
     scale = next((t["scale"] for t in ds["coordinateTransformations"] if t["type"] == "scale"), None)
-    trans = next((t["translation"] for t in ds["coordinateTransformations"] if t["type"] == "translation"), [0.0] * 3)
-    if scale is None:
-        raise PainteraConvertError("geometry_unknown", f"dataset {name!r} has no scale")
+    trans = next((t["translation"] for t in ds["coordinateTransformations"] if t["type"] == "translation"), [0.0] * len(full))
+    if scale is None or len(scale) != len(full) or len(trans) != len(full):
+        raise PainteraConvertError("geometry_unknown", f"dataset {name!r} has no scale and translation for each of the axes {full}")
+    by_scale, by_trans = dict(zip(full, scale)), dict(zip(full, trans))
     # The group-level (outer) scale applies on top of every dataset's own: expansion-microscopy crops store expanded units and carry
     # 1/expansion_factor there. Paintera works in the physical size (inner x outer), for the scale AND the translation; skipping it
     # made the #31 and #1129 expansions exactly 16x and 32x too coarse (Oct 22, 2026).
@@ -75,12 +101,36 @@ def read_geometry(array_dir):
     if outer is None and (gattrs.get("expansion_microscopy") or {}).get("expansion_factor") not in (None, 1, 1.0):
         raise PainteraConvertError("outer_scale_missing", f"{group_dir} is an expansion-microscopy source but its multiscales carry no outer "
                                    "scale (1/expansion_factor), so the physical voxel size is unknown; nothing was converted")
-    if outer is not None and len(outer) != 3:
-        raise PainteraConvertError("geometry_unknown", f"the outer scale {outer} of {group_dir} is not 3D")
-    outer = outer or [1.0, 1.0, 1.0]
-    scale = [float(s) * float(o) for s, o in zip(scale, outer)]
-    trans = [float(t) * float(o) for t, o in zip(trans, outer)]
-    return Geometry(array_dir, axes, list(arr["shape"]), arr["data_type"], dict(zip(axes, scale)), dict(zip(axes, trans)))
+    if outer is not None and len(outer) not in (3, len(full)):
+        raise PainteraConvertError("geometry_unknown", f"the outer scale {outer} of {group_dir} is neither 3D nor one value per axis")
+    if outer is None:
+        by_outer = {a: 1.0 for a in full}
+    else:
+        by_outer = dict(zip(spatial if len(outer) == 3 else full, outer))
+    fixed = {}
+    for a, pick, what in (("t", timepoint, "timepoint"), ("c", channel, "channel")):
+        if a not in full:
+            continue
+        n = shape[full.index(a)]
+        if a == "t" and pick is None:
+            if n > 1 and not any_time:
+                raise PainteraConvertError("timepoint_needed", f"{array_dir} has {n} timepoints; say which one to convert")
+            pick = 0
+        if not 0 <= pick < n:
+            raise PainteraConvertError("timepoint_out_of_range" if a == "t" else "channel_out_of_range", f"{what} {pick} is not in 0..{n - 1} of {array_dir}")
+        fixed[a] = int(pick)
+    sc = {a: float(by_scale[a]) * float(by_outer.get(a, 1.0)) for a in spatial}
+    tr = {a: float(by_trans[a]) * float(by_outer.get(a, 1.0)) for a in spatial}
+    return Geometry(array_dir, spatial, [shape[full.index(a)] for a in spatial], dtype, sc, tr, fixed, full if fixed or len(full) != 3 else [], driver)
+
+
+def open_view(geom):
+    """The label as a 3D tensorstore array in the spatial storage order of `geom.axes`: a time-series array has its time and channel index taken."""
+    import tensorstore as ts
+    arr = ts.open({"driver": geom.driver, "kvstore": {"driver": "file", "path": geom.array_dir}}).result()
+    if geom.full_axes:
+        arr = arr[tuple(geom.fixed[a] if a in geom.fixed else slice(None) for a in geom.full_axes)]
+    return arr
 
 
 def expected_geometry_xyz(geom, start_by_axis):
@@ -106,7 +156,7 @@ def crop_to_source(geom, start_zyx, size_zyx, out_dir, group=None, chunk=128):
     import numpy as np
     import tensorstore as ts
     start, size = _bbox_by_axis(geom, start_zyx, size_zyx)
-    src = ts.open({"driver": "zarr3", "kvstore": {"driver": "file", "path": geom.array_dir}}).result()
+    src = open_view(geom)
     shape = [size[a] for a in geom.axes]
     arr_dir = os.path.join(out_dir, "segments", "s0")
     os.makedirs(arr_dir, exist_ok=True)
@@ -151,7 +201,7 @@ def verify_crop(geom, start_zyx, size_zyx, source_dir):
     import numpy as np
     import tensorstore as ts
     start, size = _bbox_by_axis(geom, start_zyx, size_zyx)
-    src = ts.open({"driver": "zarr3", "kvstore": {"driver": "file", "path": geom.array_dir}}).result()
+    src = open_view(geom)
     dst = ts.open({"driver": "zarr3", "kvstore": {"driver": "file", "path": os.path.join(source_dir, "segments", "s0")}}).result()
     if list(dst.shape) != [size[a] for a in geom.axes]:
         return int(np.prod(size_zyx)), int(np.prod(size_zyx))
@@ -252,13 +302,13 @@ def set_handoff_permissions(out_container, group="miaai"):
 
 
 def convert_bbox(array_dir, start_zyx, size_zyx, out_container, workdir, group="miaai", helper_dir=DEFAULT_HELPER, script=None,
-                 runner=None, keep_source=False, spark_master="local[4]"):
+                 runner=None, keep_source=False, spark_master="local[4]", timepoint=None, channel=0):
     """Crop the bbox, convert it, check it. Returns {ok, checks, max_id, nonzero_voxels, offset_xyz, resolution_xyz, command, log}.
     Never overwrites: an existing `out_container` is an error. The temporary source is removed unless `keep_source`."""
     script = check_helper(helper_dir, script)
     if os.path.exists(out_container):
         raise PainteraConvertError("output_exists", f"{out_container} already exists; it is never overwritten")
-    geom = read_geometry(array_dir)
+    geom = read_geometry(array_dir, timepoint=timepoint, channel=channel)
     start, _ = _bbox_by_axis(geom, start_zyx, size_zyx)
     res, off = expected_geometry_xyz(geom, start)
     os.makedirs(workdir, exist_ok=True)

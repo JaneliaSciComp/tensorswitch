@@ -287,3 +287,81 @@ def test_convert_bbox_reports_the_crop_identity_check(tmp_path, monkeypatch):
     (tmp_path / "out").mkdir()
     r = pc.convert_bbox(arr, (3, 5, 7), (10, 12, 14), str(tmp_path / "out" / "c.n5"), str(tmp_path / "w"), group=None, script=fake_helper(tmp_path), helper_dir=str(tmp_path))
     assert r["ok"] and r["checks"][0]["name"] == "crop_identity" and r["checks"][0]["status"] == "pass"
+
+
+# ---- a time-series label: (t, c, x, y, z), zarr 3 or zarr 2, a different scale on every axis (the Betzig tiles) ----
+TS_SCALE = {"t": 1.0, "c": 1.0, "x": 108.0, "y": 107.0, "z": 200.0}
+
+
+def make_series(tmp_path, fmt=3, shape_txyz=(4, 1, 20, 16, 12), outer=None):
+    """A label array `ts.zarr/labels/pred/s0` of axes (t, c, x, y, z) with a different id pattern at every timepoint; returns (array dir, the (t, c, x, y, z) data)."""
+    import tensorstore as ts
+    group = tmp_path / "ts.zarr" / "labels" / "pred"
+    arr = group / "s0"
+    arr.mkdir(parents=True)
+    rng = np.random.default_rng(7)
+    data = (rng.integers(0, 40, size=shape_txyz) + 1000 * np.arange(shape_txyz[0]).reshape(-1, 1, 1, 1, 1)).astype(np.uint32)
+    axes = ["t", "c", "x", "y", "z"]
+    ms = {"axes": [{"name": n, "type": "time" if n == "t" else "channel" if n == "c" else "space"} for n in axes],
+          "datasets": [{"path": "s0", "coordinateTransformations": [{"type": "scale", "scale": [TS_SCALE[n] for n in axes]},
+                                                                      {"type": "translation", "translation": [0.0, 0.0, 54.0, 53.5, 100.0]}]}]}
+    if outer:
+        ms["coordinateTransformations"] = [{"type": "scale", "scale": outer}]
+    if fmt == 3:
+        a = ts.open({"driver": "zarr3", "kvstore": {"driver": "file", "path": str(arr)},
+                     "metadata": {"shape": list(data.shape), "data_type": "uint32", "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [1, 1, 8, 8, 8]}},
+                                  "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}, {"name": "zstd", "configuration": {"level": 3}}]},
+                     "create": True}).result()
+        json.dump({"zarr_format": 3, "node_type": "group", "attributes": {"ome": {"version": "0.5", "multiscales": [ms]}}}, open(group / "zarr.json", "w"))
+    else:
+        a = ts.open({"driver": "zarr", "kvstore": {"driver": "file", "path": str(arr)},
+                     "metadata": {"shape": list(data.shape), "dtype": "<u4", "chunks": [1, 1, 8, 8, 8], "compressor": {"id": "zstd", "level": 3}}, "create": True}).result()
+        json.dump({"multiscales": [dict(ms, version="0.4")]}, open(group / ".zattrs", "w"))
+    a[...].write(data).result()
+    return str(arr), data
+
+
+@pytest.mark.parametrize("fmt", [3, 2])
+def test_a_time_series_label_gives_the_spatial_geometry_of_one_timepoint_in_its_own_axis_order(tmp_path, fmt):
+    arr, data = make_series(tmp_path, fmt)
+    g = pc.read_geometry(arr, timepoint=2)
+    assert g.axes == ["x", "y", "z"] and g.shape == [20, 16, 12] and g.dtype == "uint32" and g.fixed == {"t": 2, "c": 0}
+    assert g.scale_nm == {"x": 108.0, "y": 107.0, "z": 200.0} and g.translation_nm == {"x": 54.0, "y": 53.5, "z": 100.0}
+    assert (np.asarray(pc.open_view(g).read().result()) == data[2, 0]).all()                       # the view is that timepoint, as an x,y,z array
+    res, off = pc.expected_geometry_xyz(g, {"z": 4, "y": 3, "x": 2})
+    assert res == [108.0, 107.0, 200.0] and off == [54.0 + 2 * 108.0, 53.5 + 3 * 107.0, 100.0 + 4 * 200.0]
+
+
+def test_a_time_axis_longer_than_one_needs_a_timepoint_and_it_must_exist(tmp_path):
+    arr, _ = make_series(tmp_path)
+    with pytest.raises(pc.PainteraConvertError) as e:
+        pc.read_geometry(arr)
+    assert e.value.code == "timepoint_needed"
+    with pytest.raises(pc.PainteraConvertError) as e:
+        pc.read_geometry(arr, timepoint=4)
+    assert e.value.code == "timepoint_out_of_range"
+    assert pc.read_geometry(arr, any_time=True).fixed == {"t": 0, "c": 0} and pc.read_geometry(arr, timepoint=3).fixed["t"] == 3          # a raw image: only its place matters
+
+
+@pytest.mark.parametrize("fmt", [3, 2])
+def test_the_crop_of_a_time_series_label_is_that_timepoint_voxel_for_voxel_and_its_flat_block_is_xyz(tmp_path, fmt):
+    arr, data = make_series(tmp_path, fmt)
+    g = pc.read_geometry(arr, timepoint=1)
+    out = tmp_path / "crop.zarr"
+    start_zyx, size_zyx = (2, 3, 4), (7, 9, 10)
+    max_id, nonzero = pc.crop_to_source(g, start_zyx, size_zyx, str(out))
+    want = data[1, 0, 4:14, 3:12, 2:9]                                                          # x, y, z slices of timepoint 1
+    assert max_id == int(want.max()) and nonzero == int(np.count_nonzero(want))
+    assert pc.verify_crop(g, start_zyx, size_zyx, str(out)) == (want.size, 0)
+    attrs = json.load(open(out / "segments" / "s0" / "zarr.json"))["attributes"]
+    assert attrs["voxel_size"] == [108.0, 107.0, 200.0] and attrs["offset"] == [54.0 + 4 * 108.0, 53.5 + 3 * 107.0, 100.0 + 2 * 200.0]      # X,Y,Z whatever the storage order
+    assert pc.verify_crop(pc.read_geometry(arr, timepoint=2), start_zyx, size_zyx, str(out))[1] > 0                                       # another timepoint is not this crop
+
+
+def test_an_outer_scale_of_one_value_per_axis_or_three_is_applied_to_a_time_series(tmp_path):
+    arr, _ = make_series(tmp_path, 3, outer=[1.0, 1.0, 0.5, 0.5, 0.25])
+    g = pc.read_geometry(arr, timepoint=0)
+    assert g.scale_nm == {"x": 54.0, "y": 53.5, "z": 50.0} and g.translation_nm == {"x": 27.0, "y": 26.75, "z": 25.0}
+    arr3, _ = make_series(tmp_path / "b", 3, outer=[0.25, 0.5, 0.5])                                  # three values: z, y, x of a 3D array; here in storage order of the spatial axes (x, y, z)
+    g3 = pc.read_geometry(arr3, timepoint=0)
+    assert g3.scale_nm == {"x": 27.0, "y": 53.5, "z": 100.0}
