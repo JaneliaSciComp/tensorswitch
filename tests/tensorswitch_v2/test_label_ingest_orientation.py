@@ -15,7 +15,7 @@ import pytest
 import tensorstore as ts
 
 from tensorswitch_v2.api import Readers
-from tensorswitch_v2.utils.label_ingest import check_offset_flags_supported, orient_label_source
+from tensorswitch_v2.utils.label_ingest import check_offset_flags_supported, crop_label_source, orient_label_source
 
 tifffile = pytest.importorskip("tifffile")
 from tensorswitch_v2.__main__ import main as cli_main
@@ -68,11 +68,12 @@ class TestOrientLabelSource:
 
 
 class TestUnsupportedFlags:
-    @pytest.mark.parametrize("attr,flag", [("bbox", "--bbox"), ("bbox_axes", "--bbox_axes"),
-                                           ("squeeze_singleton_axes", "--squeeze_singleton_axes")])
-    def test_refused(self, attr, flag):
-        with pytest.raises(ValueError, match=flag):
-            check_offset_flags_supported(SimpleNamespace(**{attr: "1" if attr != "squeeze_singleton_axes" else True}))
+    def test_refused(self):
+        with pytest.raises(ValueError, match="--squeeze_singleton_axes"):
+            check_offset_flags_supported(SimpleNamespace(squeeze_singleton_axes=True))
+
+    def test_bbox_is_applied_not_refused(self):
+        check_offset_flags_supported(SimpleNamespace(bbox="0,0,0,2,2,2", bbox_axes="0,1,2", squeeze_singleton_axes=False))
 
     def test_none_given_is_fine(self):
         check_offset_flags_supported(SimpleNamespace(bbox=None, bbox_axes=None, squeeze_singleton_axes=False))
@@ -125,14 +126,14 @@ class TestEndToEnd:
         assert got.shape == (6, 5, 7)
         assert got[1:3, 2:4, 3:6].all() and got.sum() == src.size  # z 2, y 2, x 3 block, nothing else
 
-    def test_bbox_with_offset_is_refused_not_ignored(self, temp_dir):
+    def test_a_bbox_that_leaves_the_source_is_an_error_not_clipped(self, temp_dir):
         src = np.ones((3, 2, 2), np.uint8)
         export = os.path.join(temp_dir, "export.n5")
         _n5_export(export, src)
         out = self._container(temp_dir, (6, 5, 7))
-        with pytest.raises(ValueError, match="--bbox"):
+        with pytest.raises(ValueError, match="leaves the source"):
             cli_main(["-i", export, "-o", out, "--output_format", "zarr3", "--add-to-existing", "--is_label",
-                      "--label-key", "seg", "--bbox", "0,0,0,2,2,2", "--output-offset", "0", "0", "0",
+                      "--label-key", "seg", "--bbox", "0,0,0,9,2,2", "--output-offset", "0", "0", "0",
                       "--target-shape", "6", "5", "7", "--voxel_size", "1,2,3"])
 
 
@@ -188,3 +189,64 @@ class TestLabelArrayAxisNames:
     def test_a_zyx_container_gives_zyx_names(self, tmp_path):
         meta = self._ingest(self._container(tmp_path, "zyx"), (5, 6, 8))
         assert meta["dimension_names"] == ["z", "y", "x"]
+
+
+class TestCropLabelSource:
+    """`--bbox` with `--output-offset`: one timepoint of a (t, c, x, y, z) source goes to its place in a time-series label."""
+
+    def test_crop_keeps_the_rank_and_takes_the_named_block(self):
+        a = np.arange(5 * 1 * 4 * 3 * 2, dtype=np.uint32).reshape(5, 1, 4, 3, 2)
+        out = crop_label_source(ts.array(a), (3, 0, 0, 0, 0), (1, 1, 4, 3, 2))
+        assert out.shape == (1, 1, 4, 3, 2) and np.array_equal(out.read().result(), a[3:4])
+
+    def test_bbox_axes_leave_the_other_axes_whole(self):
+        a = np.arange(5 * 1 * 4 * 3 * 2, dtype=np.uint32).reshape(5, 1, 4, 3, 2)
+        out = crop_label_source(ts.array(a), (1, 1), (2, 2), bbox_axes=(2, 3))
+        assert out.shape == (5, 1, 2, 2, 2) and np.array_equal(out.read().result(), a[:, :, 1:3, 1:3, :])
+
+    def test_a_bbox_with_the_wrong_number_of_values_or_outside_the_source_is_refused(self):
+        a = ts.array(np.zeros((5, 1, 4, 3, 2), np.uint8))
+        with pytest.raises(ValueError, match="one per axis"):
+            crop_label_source(a, (0, 0, 0), (1, 1, 1))
+        with pytest.raises(ValueError, match="leaves the source"):
+            crop_label_source(a, (4, 0, 0, 0, 0), (2, 1, 4, 3, 2))
+        with pytest.raises(ValueError, match="does not fit"):
+            crop_label_source(a, (0, 0), (1, 1), bbox_axes=(2, 9))
+
+
+class TestTimepointOfAFiveDimensionalPrediction:
+    def _setup(self, temp_dir, fmt):
+        import json
+        shape = (6, 1, 10, 8, 4)                                      # t, c, x, y, z
+        rng = np.random.default_rng(3)
+        data = (rng.integers(1, 9, size=shape) + 100 * np.arange(6).reshape(-1, 1, 1, 1, 1)).astype(np.uint32)
+        pred = os.path.join(temp_dir, "pred.zarr", "labels", "p")
+        os.makedirs(os.path.join(pred, "s0"))
+        names = ["t", "c", "x", "y", "z"]
+        ts.open({"driver": "zarr3", "kvstore": {"driver": "file", "path": os.path.join(pred, "s0")},
+                 "metadata": {"shape": list(shape), "data_type": "uint32", "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [1, 1, 8, 8, 4]}},
+                              "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}, {"name": "zstd", "configuration": {"level": 3}}],
+                              "dimension_names": names}, "create": True}).result()[...].write(data).result()
+        ms = {"axes": [{"name": n, "type": "time" if n == "t" else "channel" if n == "c" else "space"} for n in names],
+              "datasets": [{"path": "s0", "coordinateTransformations": [{"type": "scale", "scale": [1.0, 1.0, 108.0, 108.0, 200.0]}]}]}
+        json.dump({"zarr_format": 3, "node_type": "group", "attributes": {"ome": {"version": "0.5", "multiscales": [ms]}}}, open(os.path.join(pred, "zarr.json"), "w"))
+        crop = os.path.join(temp_dir, "crop.zarr")
+        os.makedirs(os.path.join(crop, "raw", "s0"))
+        os.makedirs(os.path.join(crop, "labels"))
+        for g in ("", "raw", "labels"):
+            json.dump({"zarr_format": 2}, open(os.path.join(crop, g, ".zgroup"), "w"))
+        json.dump({"multiscales": [dict(ms, version="0.4")]}, open(os.path.join(crop, "raw", ".zattrs"), "w"))
+        json.dump({"multiscales": [dict(ms, version="0.4")]}, open(os.path.join(crop, ".zattrs"), "w"))
+        ts.open({"driver": "zarr", "kvstore": {"driver": "file", "path": os.path.join(crop, "raw", "s0")},
+                 "metadata": {"shape": list(shape[:1]) + [2] + list(shape[2:]), "dtype": "<u2", "chunks": [1, 1, 8, 8, 4], "compressor": {"id": "zstd", "level": 3}}, "create": True}).result()
+        return pred, crop, data
+
+    def test_one_timepoint_lands_at_its_place_in_a_zarr2_time_series_label_and_the_rest_stays_empty(self, temp_dir):
+        pred, crop, data = self._setup(temp_dir, 2)
+        cli_main(["-i", os.path.join(pred, "s0"), "-o", crop, "--add-to-existing", "--is_label", "--label-key", "p_t3", "--dtype", "uint32",
+                  "--bbox", "3,0,0,0,0,1,1,10,8,4", "--output-offset", "3", "0", "0", "0", "0", "--target-shape", "6", "1", "10", "8", "4",
+                  "--voxel_size", "108,108,200", "--voxel_unit", "nanometer"])
+        lab = ts.open({"driver": "zarr", "kvstore": {"driver": "file", "path": os.path.join(crop, "labels", "p_t3", "s0")}}).result()
+        got = lab.read().result()
+        assert list(got.shape) == [6, 1, 10, 8, 4] and np.array_equal(got[3], data[3])
+        assert all(not got[t].any() for t in range(6) if t != 3)

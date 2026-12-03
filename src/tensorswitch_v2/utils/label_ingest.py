@@ -91,8 +91,6 @@ def _read_target_shape_from_container(container_path: str) -> list:
 # Source-side flags the standard converter honors but this path does not (yet). Refused loudly
 # instead of being ignored, so a label is never written with a layout the caller did not ask for.
 _UNSUPPORTED_WITH_OFFSET = (
-    ("bbox", "--bbox"),
-    ("bbox_axes", "--bbox_axes"),
     ("squeeze_singleton_axes", "--squeeze_singleton_axes"),
 )
 
@@ -105,6 +103,28 @@ def check_offset_flags_supported(args) -> None:
             f"{', '.join(used)} cannot be combined with --output-offset: the sparse label path "
             "writes the whole source at the offset and does not crop or squeeze it."
         )
+
+
+def crop_label_source(source_ts, origin, size, bbox_axes=None):
+    """The part of `source_ts` that `--bbox` names, with the rank unchanged (nothing is squeezed), so it can be written at `--output-offset`.
+
+    `origin` and `size` are in source voxel coordinates and source axis order, as for the standard converter. `bbox_axes` (0-based source axis indices, one per
+    value) says which axes the values belong to; the other axes keep their full extent. Without it the bbox must have one value per source axis.
+    A bbox that leaves the source is an error, never clipped. Example: a (t, c, x, y, z) prediction, `--bbox 40,0,0,0,0,1,1,X,Y,Z` takes timepoint 40, channel 0.
+    """
+    rank = source_ts.rank
+    axes = list(range(rank)) if bbox_axes is None else list(bbox_axes)
+    if bbox_axes is None and len(origin) != rank:
+        raise ValueError(f"--bbox has {len(origin)} values per side for a {rank}D source: give one per axis, or say which axes with --bbox_axes")
+    if len(axes) != len(origin) or any(not 0 <= a < rank for a in axes):
+        raise ValueError(f"--bbox_axes {axes} does not fit a {rank}D source and a bbox of {len(origin)} values per side")
+    shape = list(source_ts.shape)
+    slices = [slice(None)] * rank
+    for a, o, n in zip(axes, origin, size):
+        if o < 0 or o + n > shape[a]:
+            raise ValueError(f"--bbox leaves the source on axis {a}: {o}..{o + n} of {shape[a]}; nothing is clipped")
+        slices[a] = slice(o, o + n)
+    return source_ts[tuple(slices)]
 
 
 def orient_label_source(source_ts, axes_order=None, input_axes=None, relabel_axis=None):

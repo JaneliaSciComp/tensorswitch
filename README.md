@@ -827,7 +827,17 @@ tensorswitch -i export.n5 -o crop.zarr --is_label --label-key proofread_t5 --add
 tensorswitch --auto_multiscale --is_label -i crop.zarr/labels/proofread_t5/s0 -o crop.zarr/labels/proofread_t5 --output_format zarr2
 ```
 
-Only the target timepoint holds data; every other timepoint stays zero. The source-side flags the sparse path cannot apply (`--bbox`, `--bbox_axes`, `--squeeze_singleton_axes`) are refused, not ignored.
+Only the target timepoint holds data; every other timepoint stays zero.
+
+`--bbox` (and `--bbox_axes`) crop the source first, in source voxel coordinates and axis order, so one frame of a larger source can go to its place without reading the rest (the sparse path used to read the whole source into memory). The rank is kept: a source with a time and a channel axis takes `1,1` on those. A box that leaves the source is an error, never clipped:
+
+```bash
+# Timepoint 40, channel 0 of a (t, c, x, y, z) prediction (288 timepoints) into a zarr2 time-series crop
+tensorswitch -i pred.zarr/labels/pred/s0 -o crop.zarr --is_label --label-key pred_t40 --add-to-existing \
+    --bbox 40,0,0,0,0,1,1,3328,384,128 --output-offset 40 0 0 0 0 --target-shape 288 1 3328 384 128 --voxel_size 108,108,200
+```
+
+The one source-side flag the sparse path cannot apply, `--squeeze_singleton_axes`, is refused, not ignored.
 
 See [OME_NGFF_STRUCTURE_PLAN.md](docs/OME_NGFF_STRUCTURE_PLAN.md) for full documentation.
 

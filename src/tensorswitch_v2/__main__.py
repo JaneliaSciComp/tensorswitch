@@ -2559,7 +2559,7 @@ def _run_conversion(args):
     if add_to_existing and subgroup_parent == 'labels' and getattr(args, 'output_offset', None) is not None:
         from .utils.label_ingest import (
             ingest_label_at_offset, _read_target_shape_from_container,
-            check_offset_flags_supported, orient_label_source,
+            check_offset_flags_supported, orient_label_source, crop_label_source,
         )
 
         check_offset_flags_supported(args)
@@ -2576,6 +2576,10 @@ def _run_conversion(args):
 
         _reader = create_reader(args)
         source_ts = _reader.get_tensorstore()
+        if getattr(args, 'bbox', None):                          # crop the source first (source order), then orient it: a timepoint of a 5D prediction goes to its place in a time-series label
+            _origin, _size = parse_bbox(args.bbox)
+            source_ts = crop_label_source(source_ts, _origin, _size,
+                                          parse_bbox_axes(args.bbox_axes) if getattr(args, 'bbox_axes', None) else None)
         _axes_override = None
         if getattr(args, 'axes_order', None):
             _axes_override = list(args.axes_order.lower().replace(',', ''))
