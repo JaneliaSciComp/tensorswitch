@@ -127,6 +127,12 @@ class TestPresets:
         _, cmds = submit(src, work, input_axes="zyx")
         assert flag_value(reinvoke(cmds[0]), "--input_axes") == ["zyx"]
 
+    def test_apply_tiff_orientation_reaches_the_job(self, src, work):
+        _, cmds = submit(src, work, apply_tiff_orientation=True)
+        assert "--apply_tiff_orientation" in reinvoke(cmds[0])
+        _, cmds = submit(src, work)
+        assert "--apply_tiff_orientation" not in reinvoke(cmds[0])
+
     def test_paintera_preset(self, src, work):
         result, cmds = submit(src, work, preset="paintera")
         argv = reinvoke(cmds[0])

@@ -50,6 +50,7 @@ SPEC = [
     ("bbox_axes", "--bbox_axes", "value", ("", None)),
     ("squeeze_singleton_axes", "--squeeze_singleton_axes", "flag", (False, None)),
     ("input_axes", "--input_axes", "value", ("", None)),
+    ("apply_tiff_orientation", "--apply_tiff_orientation", "flag", (False, None)),
     ("relabel_axis", "--relabel_axis", "repeat", ("", None, [])),
     ("expand_to_5d", "--expand-to-5d", "flag", (False, None)),
     ("axes_order", "--axes_order", "value", ("", None)),

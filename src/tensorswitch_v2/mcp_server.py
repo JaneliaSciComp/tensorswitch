@@ -397,6 +397,7 @@ def convert(
     bbox_axes: str = "",
     squeeze_singleton_axes: bool = False,
     input_axes: str = "",
+    apply_tiff_orientation: bool = False,
     relabel_axis: str = "",
     output_offset: str = "",
     target_shape: str = "",
@@ -468,6 +469,9 @@ def convert(
                     (e.g. "zyxc" for a TIFF read as i,y,x,s; "zyxs" keeps samples per pixel as their own axis
                     `s`; "yxz" for z slices stored as samples). Letters t, c, s, z, y, x. Only renames; spatial
                     axis order is unchanged. Use the `axes` of a catalog record.
+        apply_tiff_orientation: Apply the TIFF Orientation tag (274): flip and/or transpose y and x as the tag says
+                    (2-8; 5-8 swap y and x and their voxel sizes). Default off (pixels are written as stored, with a
+                    warning when the tag is not 1). Use when raw and labels carry different tags.
         relabel_axis: Correct a mis-detected source axis, "OLD=NEW" (e.g. "t=z"); several separated by ";".
         output_offset: Sparse label ingest: voxel position of the label inside the existing container,
             comma-separated (e.g. "0,0,128,64,64"), in the container's own axis order (usually t,c,z,y,x; a few
@@ -919,6 +923,7 @@ def submit_job(
     bbox_axes: str = "",
     squeeze_singleton_axes: bool = False,
     input_axes: str = "",
+    apply_tiff_orientation: bool = False,
     relabel_axis: str = "",
     output_offset: str = "",
     target_shape: str = "",
@@ -986,6 +991,9 @@ def submit_job(
                     (e.g. "zyxc" for a TIFF read as i,y,x,s; "zyxs" keeps samples per pixel as their own axis
                     `s`; "yxz" for z slices stored as samples). Letters t, c, s, z, y, x. Only renames; spatial
                     axis order is unchanged. Use the `axes` of a catalog record.
+        apply_tiff_orientation: Apply the TIFF Orientation tag (274): flip and/or transpose y and x as the tag says
+                    (2-8; 5-8 swap y and x and their voxel sizes). Default off (pixels are written as stored, with a
+                    warning when the tag is not 1). Use when raw and labels carry different tags.
         relabel_axis: Correct a mis-detected source axis, "OLD=NEW" (e.g. "t=z"); several separated by ";".
         output_offset: Sparse label ingest: voxel position where the label is placed in the existing
             container, comma-separated (e.g. "0,0,128,64,64"), in the container's own axis order (usually
@@ -1539,6 +1547,7 @@ def verify_output(
     samples: int = 5,
     input_axes: str = "",
     label_input_axes: str = "",
+    apply_tiff_orientation: bool = False,
 ) -> str:
     """Check a converted OME-Zarr container, above all against the data it came from.
 
@@ -1569,6 +1578,8 @@ def verify_output(
         input_axes: The input_axes used for the image conversion (e.g. "zyxc"), so source and output axes are
                     matched by name. Axes are matched by name anyway when the source states them.
         label_input_axes: The same for labels, "name=axes;name2=axes2" (e.g. "segmentation=yxz").
+        apply_tiff_orientation: Set if the conversion used it, so the source is read the same way. A TIFF source
+                    whose Orientation tag is not 1 is reported as unverified when it was not applied.
     """
     import contextlib
     import io
@@ -1593,6 +1604,8 @@ def verify_output(
                 return json.dumps({"error": "validation_error",
                                    "message": f"label_input_axes must look like 'name=axes;...', got {item!r}"}, indent=2)
             label_axes[name.strip()] = axes.strip()
+        if apply_tiff_orientation:
+            expected["apply_tiff_orientation"] = True
         if input_axes.strip():
             expected["input_axes"] = input_axes.strip()
         if label_axes:

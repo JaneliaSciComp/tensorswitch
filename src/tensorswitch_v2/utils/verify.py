@@ -293,7 +293,7 @@ def verify_output(output: str, source: Optional[str] = None, expected: Optional[
         expected: optional dict with ``voxel_size`` ("x,y,z" or {x,y,z} in nm), ``labels``
             ({name: source file}), ``bbox`` ("origin..,size.."), ``bbox_axes``, ``dataset_path``
             (HDF5 source), ``output_dtype`` (values intentionally cast), ``group`` (Unix group
-            the files should have), ``image_key``, ``input_axes`` (axis names of the image source, one letter
+            the files should have), ``image_key``, ``apply_tiff_orientation``, ``input_axes`` (axis names of the image source, one letter
             per axis, as passed to the conversion) and ``label_input_axes`` ({label name: axes}).
         samples: slices compared when the array is too big to compare whole.
         write_report: write ``verification.json`` into the container.
@@ -423,7 +423,17 @@ def verify_output(output: str, source: Optional[str] = None, expected: Optional[
                 reader = (Readers.hdf5(path, dataset_path=dataset)
                           if dataset and path.lower().endswith((".h5", ".hdf5", ".hdf", ".he5"))
                           else Readers.auto_detect(path))
+                if hasattr(reader, "_apply_orientation"):
+                    reader._apply_orientation = bool(expected.get("apply_tiff_orientation"))
                 src_store = reader.get_tensorstore()
+                tag = getattr(reader, "orientation", 1)
+                if tag != 1:
+                    _check(checks, f"orientation:{label}",
+                           "pass" if expected.get("apply_tiff_orientation") else "unverified",
+                           f"the source TIFF has Orientation {tag}; " + (
+                               "applied when reading it" if expected.get("apply_tiff_orientation") else
+                               "it was not applied, so the output is the pixels as stored, which may be flipped or "
+                               "transposed relative to what the tag says (convert with apply_tiff_orientation)"))
                 given = expected.get("input_axes") if label == image_key else \
                     (expected.get("label_input_axes") or {}).get(label.split("/", 1)[-1])
                 src_names = _clean_names(src_store.domain.labels)

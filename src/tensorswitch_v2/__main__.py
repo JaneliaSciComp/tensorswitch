@@ -688,6 +688,13 @@ Supported output formats:
     )
 
     parser.add_argument(
+        "--apply_tiff_orientation", action="store_true", default=False,
+        help="Apply the TIFF Orientation tag (274) while reading: flip and/or transpose the y and x axes as "
+             "the tag says (values 2-8; 5-8 swap y and x and their voxel sizes). Off by default, as most "
+             "tools (tifffile, ImageJ) ignore the tag; a warning is printed when a file has a tag other than 1. "
+             "Needed when a raw image and its labels carry different tags, or the tag is meant to be honoured.",
+    )
+    parser.add_argument(
         "--input_axes", type=str, default=None,
         help="Name every axis of the source, one letter per axis in the order the reader reports them "
              "(slowest to fastest), e.g. 'zyxc' for a TIFF read as i,y,x,s or 'yxz' for a TIFF whose z "
@@ -1302,7 +1309,10 @@ def create_reader(args):
         elif path_lower.endswith((".h5", ".hdf5", ".hdf", ".he5")):
             return Readers.hdf5(path, dataset_path=args.dataset_path)
 
-    return Readers.auto_detect(path)
+    reader = Readers.auto_detect(path)
+    if getattr(args, 'apply_tiff_orientation', False) and hasattr(reader, '_apply_orientation'):
+        reader._apply_orientation = True
+    return reader
 
 
 def create_writer(args, data_type: str = 'image'):
@@ -1836,6 +1846,8 @@ def submit_job(args, return_job_id=False):
             reinvoke += ["--relabel_axis", spec]
     if getattr(args, 'input_axes', None):
         reinvoke += ["--input_axes", args.input_axes]
+    if getattr(args, 'apply_tiff_orientation', False):
+        reinvoke.append("--apply_tiff_orientation")
     if getattr(args, 'preset', None) in ('miaai', 'mia_lmvd'):
         reinvoke += ["--preset", args.preset]
     if getattr(args, 'expansion_factor', None):
