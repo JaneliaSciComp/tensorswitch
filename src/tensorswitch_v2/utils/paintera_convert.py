@@ -152,12 +152,16 @@ def _bbox_by_axis(geom, start_zyx, size_zyx):
 
 
 def crop_to_source(geom, start_zyx, size_zyx, out_dir, group=None, chunk=128):
-    """Write the bbox (given z,y,x) as a standalone zarr3 array `out_dir/segments/s0`, its flat block X,Y,Z. Returns (max_id, n_nonzero_voxels)."""
+    """Write the bbox (given z,y,x) as a standalone zarr3 array `out_dir/segments/s0`, its flat block X,Y,Z. Returns (max_id, n_nonzero_voxels).
+    The staged array is ALWAYS stored z,y,x whatever the source's own axis order: the converter reads the last stored axis as the N5's first dimension (X), so an x,y,z source written
+    as it is came out with X and Z swapped (#1411 and #1418, Betzig time series, Dec 8 2026)."""
     import numpy as np
     import tensorstore as ts
     start, size = _bbox_by_axis(geom, start_zyx, size_zyx)
     src = open_view(geom)
-    shape = [size[a] for a in geom.axes]
+    out_axes = ["z", "y", "x"]
+    perm = [geom.axes.index(a) for a in out_axes]                                       # source axis order -> z,y,x
+    shape = [size[a] for a in out_axes]
     arr_dir = os.path.join(out_dir, "segments", "s0")
     os.makedirs(arr_dir, exist_ok=True)
     dst = ts.open({"driver": "zarr3", "kvstore": {"driver": "file", "path": arr_dir},
@@ -166,12 +170,12 @@ def crop_to_source(geom, start_zyx, size_zyx, out_dir, group=None, chunk=128):
                                 "codecs": [{"name": "bytes", "configuration": {"endian": "little"}},
                                            {"name": "zstd", "configuration": {"level": 3}}]},
                    "create": True, "delete_existing": False}).result()
-    sl = tuple(slice(start[a], start[a] + size[a]) for a in geom.axes)
-    lead = max(1, (64 * 1024 * 1024) // max(1, int(np.prod(shape[1:])) * 8))          # slabs along the first stored axis
+    lead = max(1, (64 * 1024 * 1024) // max(1, int(np.prod(shape[1:])) * 8))          # slabs along z
     max_id, nonzero = 0, 0
     for z0 in range(0, shape[0], lead):
         z1 = min(z0 + lead, shape[0])
-        part = src[(slice(sl[0].start + z0, sl[0].start + z1),) + sl[1:]].read().result()
+        sl = tuple(slice(start[a] + (z0 if a == "z" else 0), start[a] + (z1 if a == "z" else size[a])) for a in geom.axes)
+        part = np.transpose(src[sl].read().result(), perm)
         dst[z0:z1].write(part).result()
         max_id = max(max_id, int(part.max()) if part.size else 0)
         nonzero += int(np.count_nonzero(part))
@@ -183,10 +187,10 @@ def crop_to_source(geom, start_zyx, size_zyx, out_dir, group=None, chunk=128):
     with open(zj, "w") as f:
         json.dump(meta, f, indent=2)
     root = {"zarr_format": 3, "node_type": "group", "attributes": {"ome": {"version": "0.5", "multiscales": [{
-        "axes": [{"name": a, "type": "space", "unit": "nanometer"} for a in geom.axes],
+        "axes": [{"name": a, "type": "space", "unit": "nanometer"} for a in out_axes],
         "datasets": [{"path": "segments", "coordinateTransformations": [
-            {"type": "scale", "scale": [geom.scale_nm[a] for a in geom.axes]},
-            {"type": "translation", "translation": [geom.translation_nm[a] + geom.scale_nm[a] * start[a] for a in geom.axes]}]}]}],
+            {"type": "scale", "scale": [geom.scale_nm[a] for a in out_axes]},
+            {"type": "translation", "translation": [geom.translation_nm[a] + geom.scale_nm[a] * start[a] for a in out_axes]}]}]}],
         "image-label": {}}}}
     with open(os.path.join(out_dir, "zarr.json"), "w") as f:
         json.dump(root, f, indent=2)
@@ -203,14 +207,15 @@ def verify_crop(geom, start_zyx, size_zyx, source_dir):
     start, size = _bbox_by_axis(geom, start_zyx, size_zyx)
     src = open_view(geom)
     dst = ts.open({"driver": "zarr3", "kvstore": {"driver": "file", "path": os.path.join(source_dir, "segments", "s0")}}).result()
-    if list(dst.shape) != [size[a] for a in geom.axes]:
+    if list(dst.shape) != [size[a] for a in "zyx"]:
         return int(np.prod(size_zyx)), int(np.prod(size_zyx))
-    sl = tuple(slice(start[a], start[a] + size[a]) for a in geom.axes)
+    perm = [geom.axes.index(a) for a in "zyx"]
     lead = max(1, (64 * 1024 * 1024) // max(1, int(np.prod(dst.shape[1:])) * 8))
     diff = 0
     for z0 in range(0, dst.shape[0], lead):
         z1 = min(z0 + lead, dst.shape[0])
-        a = src[(slice(sl[0].start + z0, sl[0].start + z1),) + sl[1:]].read().result()
+        sl = tuple(slice(start[a] + (z0 if a == "z" else 0), start[a] + (z1 if a == "z" else size[a])) for a in geom.axes)
+        a = np.transpose(src[sl].read().result(), perm)
         diff += int(np.count_nonzero(a != dst[z0:z1].read().result()))
     return int(np.prod(dst.shape)), diff
 
@@ -251,7 +256,7 @@ def build_command(script, source_dir, out_container, resolution_xyz, offset_xyz,
             f"--spark-master={spark_master}"]
 
 
-def check_output(out_container, expected_res_xyz, expected_off_xyz, expected_max_id=None, levels=3, tol=1e-6):
+def check_output(out_container, expected_res_xyz, expected_off_xyz, expected_max_id=None, levels=3, tol=1e-6, expected_dims_xyz=None):
     """[{name, status, detail}] for the finished N5. The offset and resolution are compared with values computed from the source's
     geometry per axis (X,Y,Z), so a swapped axis fails even on near-isotropic data."""
     out = []
@@ -279,6 +284,12 @@ def check_output(out_container, expected_res_xyz, expected_off_xyz, expected_max
     badr = [a_ for a_, got, want in zip("xyz", res or [], expected_res_xyz) if abs(got - want) > tol * max(1.0, abs(want))]
     add("resolution_xyz", res is not None and len(res) == 3 and not badr,
         f"N5 resolution {res} (X,Y,Z), expected {[round(v, 6) for v in expected_res_xyz]}" + (f"; differs on {badr}" if badr else ""))
+    if expected_dims_xyz is not None:                                                    # the N5's dimensions are X,Y,Z: a z,y,x array that was not turned shows here (#1411)
+        try:
+            dims = _read(os.path.join(lab, "data", "s0", "attributes.json")).get("dimensions")
+        except (OSError, ValueError):
+            dims = None
+        add("dimensions_xyz", dims == list(expected_dims_xyz), f"N5 s0 dimensions {dims} (X,Y,Z), expected {list(expected_dims_xyz)}")
     if expected_max_id is not None:
         add("max_id", a.get("maxId") == expected_max_id, f"maxId {a.get('maxId')}, the crop's largest id is {expected_max_id}")
     return out
@@ -331,7 +342,7 @@ def convert_bbox(array_dir, start_zyx, size_zyx, out_container, workdir, group="
         raise PainteraConvertError("helper_failed", f"paintera-convert exited with {rc}; see {log}")
     if group:
         set_handoff_permissions(out_container, group)
-    checks = [{"name": "crop_identity", "status": "pass", "detail": f"the staged crop equals its source in all {n_vox:,} voxels"}] + check_output(out_container, res, off, max_id)
+    checks = [{"name": "crop_identity", "status": "pass", "detail": f"the staged crop equals its source in all {n_vox:,} voxels"}] + check_output(out_container, res, off, max_id, expected_dims_xyz=[size_zyx[2], size_zyx[1], size_zyx[0]])
     if not keep_source:
         shutil.rmtree(source, ignore_errors=True)
     return {"ok": all(c["status"] == "pass" for c in checks), "checks": checks, "max_id": max_id, "nonzero_voxels": nonzero,

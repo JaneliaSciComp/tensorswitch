@@ -10,6 +10,7 @@ import stat
 
 import numpy as np
 import pytest
+import tensorstore as ts
 
 from tensorswitch_v2.utils import paintera_convert as pc
 
@@ -53,6 +54,8 @@ import json, os, sys
 a = {x.split("=", 1)[0]: x.split("=", 1)[1] for x in sys.argv[1:] if x.startswith("--") and "=" in x}
 out = a["--output-container"]
 os.makedirs(out + "/labels/data/s0"); os.makedirs(out + "/labels/data/s1"); os.makedirs(out + "/labels/data/s2")
+shape = json.load(open(a["--container"] + "/segments/s0/zarr.json"))["shape"]            # like the real helper: the last stored axis is the N5's first dimension
+json.dump({"dimensions": shape[::-1], "dataType": "uint64"}, open(out + "/labels/data/s0/attributes.json", "w"))
 %s
 json.dump({"n5": "4.0.0"}, open(out + "/attributes.json", "w"))
 json.dump({"maxId": int(os.environ.get("FAKE_MAXID", "0")) or 0, "labelBlockLookup": {"type": "n5-filesystem-relative"}, "painteraData": {"type": "label"}}, open(out + "/labels/attributes.json", "w"))
@@ -85,9 +88,9 @@ def test_crop_is_voxel_identical_and_its_flat_block_is_xyz(tmp_path, axes):
     out = tmp_path / "crop.zarr"
     max_id, nonzero = pc.crop_to_source(g, (3, 5, 7), (10, 12, 14), str(out))
     got = ts.open({"driver": "zarr3", "kvstore": {"driver": "file", "path": str(out / "segments" / "s0")}}).result().read().result()
-    got_zyx = got.transpose([axes.index(a) for a in "zyx"])
     want = zyx[3:13, 5:17, 7:21]
-    assert np.array_equal(got_zyx, want) and max_id == int(want.max()) and nonzero == int(np.count_nonzero(want))
+    assert got.shape == want.shape and np.array_equal(got, want)                                  # always stored z,y,x, whatever the source's axis order (#1411)
+    assert np.array_equal(got, want) and max_id == int(want.max()) and nonzero == int(np.count_nonzero(want))
     flat = json.load(open(out / "segments" / "s0" / "zarr.json"))["attributes"]
     assert flat["offset"] == pytest.approx([TRANS["x"] + SCALE["x"] * 7, TRANS["y"] + SCALE["y"] * 5, TRANS["z"] + SCALE["z"] * 3])
     assert flat["voxel_size"] == [SCALE["x"], SCALE["y"], SCALE["z"]]
@@ -351,6 +354,9 @@ def test_the_crop_of_a_time_series_label_is_that_timepoint_voxel_for_voxel_and_i
     start_zyx, size_zyx = (2, 3, 4), (7, 9, 10)
     max_id, nonzero = pc.crop_to_source(g, start_zyx, size_zyx, str(out))
     want = data[1, 0, 4:14, 3:12, 2:9]                                                          # x, y, z slices of timepoint 1
+    got = ts.open({"driver": "zarr3", "kvstore": {"driver": "file", "path": str(out / "segments" / "s0")}}).result().read().result()
+    assert got.shape == tuple(reversed(want.shape))                                                # staged z,y,x: the reverse of the x,y,z slice
+    assert np.array_equal(got, want.transpose(2, 1, 0))
     assert max_id == int(want.max()) and nonzero == int(np.count_nonzero(want))
     assert pc.verify_crop(g, start_zyx, size_zyx, str(out)) == (want.size, 0)
     attrs = json.load(open(out / "segments" / "s0" / "zarr.json"))["attributes"]
@@ -365,3 +371,27 @@ def test_an_outer_scale_of_one_value_per_axis_or_three_is_applied_to_a_time_seri
     arr3, _ = make_series(tmp_path / "b", 3, outer=[0.25, 0.5, 0.5])                                  # three values: z, y, x of a 3D array; here in storage order of the spatial axes (x, y, z)
     g3 = pc.read_geometry(arr3, timepoint=0)
     assert g3.scale_nm == {"x": 27.0, "y": 53.5, "z": 100.0}
+
+
+def test_the_output_check_catches_n5_dimensions_that_are_z_y_x_instead_of_x_y_z(tmp_path):
+    """#1411 (Betzig fish3 crop-010 t=40): the N5 came out with dimensions [128, 384, 3328] for a 3328 x 384 x 128 (x, y, z) box, so Paintera drew it swapped against the raw."""
+    res, off = [108.0, 108.0, 200.0], [0.0, 0.0, 0.0]
+    n5 = _fake_n5(tmp_path, res, off)
+    json.dump({"dimensions": [128, 384, 3328]}, open(os.path.join(n5, "labels", "data", "s0", "attributes.json"), "w"))
+    bad = {c["name"]: c["status"] for c in pc.check_output(n5, res, off, 7, expected_dims_xyz=[3328, 384, 128])}
+    assert bad["dimensions_xyz"] == "fail"
+    json.dump({"dimensions": [3328, 384, 128]}, open(os.path.join(n5, "labels", "data", "s0", "attributes.json"), "w"))
+    good = {c["name"]: c["status"] for c in pc.check_output(n5, res, off, 7, expected_dims_xyz=[3328, 384, 128])}
+    assert good["dimensions_xyz"] == "pass"
+
+
+def test_an_xyz_source_is_staged_as_zyx_so_the_converter_gets_its_n5_dimensions_x_y_z(tmp_path):
+    """The converter reads the last stored axis as the N5's first dimension: a staged z,y,x array of a 30 x 20 x 10 (x, y, z) box gives N5 dimensions [30, 20, 10]."""
+    import tensorstore as ts
+    arr, data = make_series(tmp_path, 3)
+    g = pc.read_geometry(arr, timepoint=1)
+    out = tmp_path / "crop.zarr"
+    pc.crop_to_source(g, (0, 0, 0), (g.shape[g.axes.index("z")], g.shape[g.axes.index("y")], g.shape[g.axes.index("x")]), str(out))
+    got = ts.open({"driver": "zarr3", "kvstore": {"driver": "file", "path": str(out / "segments" / "s0")}}).result()
+    n_x, n_y, n_z = (g.shape[g.axes.index(a)] for a in "xyz")
+    assert list(got.shape) == [n_z, n_y, n_x] and list(reversed(got.shape)) == [n_x, n_y, n_z]
