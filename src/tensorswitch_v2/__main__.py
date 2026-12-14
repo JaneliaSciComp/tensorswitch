@@ -2225,7 +2225,7 @@ def submit_downsample_job(args, cumulative_factors):
     if args.stop_idx is not None:
         reinvoke += ["--stop_idx", str(args.stop_idx)]
     # Resolve 'auto' to actual method before passing to worker
-    resolved_method = resolve_downsample_method(args.downsample_method, args.input)
+    resolved_method = resolve_downsample_method(args.downsample_method, args.input, getattr(args, 'is_label', False))
     if resolved_method != "mean":  # mean is the new default for intensity data
         reinvoke += ["--downsample_method", resolved_method]
     if args.quiet:
@@ -2618,7 +2618,7 @@ def _run_conversion(args):
                 os.path.join(final_output, 'labels', label_name_orig), verbose=verbose
             )
             root_path = os.path.dirname(s0_path)
-            resolved_method = resolve_downsample_method(args.downsample_method, s0_path)
+            resolved_method = resolve_downsample_method(args.downsample_method, s0_path, getattr(args, 'is_label', False))
             custom_per_level_factors = None
             if args.per_level_factors:
                 custom_per_level_factors = parse_per_level_factors(args.per_level_factors)
@@ -2851,7 +2851,7 @@ def _run_conversion(args):
         s0_path, _ = find_base_level(base_level_input, verbose=verbose)
         # root_path must be the direct parent of s0 (e.g., raw/) not the container root
         root_path = os.path.dirname(s0_path)
-        resolved_method = resolve_downsample_method(args.downsample_method, s0_path)
+        resolved_method = resolve_downsample_method(args.downsample_method, s0_path, getattr(args, 'is_label', False))
 
         custom_per_level_factors = None
         if args.per_level_factors:
@@ -3279,7 +3279,7 @@ def main(argv=None):
                         wall_time=args.wall_time,
                         cores=args.cores,
                         use_shard=use_shard,
-                        downsample_method=args.downsample_method,
+                        downsample_method=resolve_downsample_method(args.downsample_method, s0_path, getattr(args, 'is_label', False)),
                         dry_run=False,
                         verbose=False,  # Reduce output in batch mode
                         custom_per_level_factors=custom_per_level_factors,
@@ -3329,7 +3329,7 @@ def main(argv=None):
                 wall_time=args.wall_time,  # None = auto-calculate per level
                 cores=args.cores,  # None = auto-calculate based on memory
                 use_shard=use_shard,
-                downsample_method=args.downsample_method,
+                downsample_method=resolve_downsample_method(args.downsample_method, s0_path, getattr(args, 'is_label', False)),
                 dry_run=False,
                 verbose=verbose,
                 custom_per_level_factors=custom_per_level_factors,
@@ -3347,7 +3347,7 @@ def main(argv=None):
                 print("\nNo pyramid levels needed - dataset is already at minimum size.")
         else:
             # Local mode: run downsampling directly for each level
-            resolved_method = resolve_downsample_method(args.downsample_method, s0_path)
+            resolved_method = resolve_downsample_method(args.downsample_method, s0_path, getattr(args, 'is_label', False))
             run_local_pyramid(
                 s0_path=s0_path,
                 root_path=root_path,
@@ -3430,7 +3430,7 @@ def main(argv=None):
         # Auto-pyramid after upsampling if requested
         if args.auto_multiscale:
             root_path = os.path.dirname(final_output)
-            resolved_method = resolve_downsample_method(args.downsample_method, final_output)
+            resolved_method = resolve_downsample_method(args.downsample_method, final_output, getattr(args, 'is_label', False))
 
             custom_per_level_factors = None
             if args.per_level_factors:
@@ -3478,7 +3478,7 @@ def main(argv=None):
             submit_downsample_job(args, downsample_factors)
         else:
             # Run locally - resolve 'auto' method first
-            resolved_method = resolve_downsample_method(args.downsample_method, args.input)
+            resolved_method = resolve_downsample_method(args.downsample_method, args.input, getattr(args, 'is_label', False))
             downsample_level(
                 s0_path=args.input,
                 output_path=args.output,
