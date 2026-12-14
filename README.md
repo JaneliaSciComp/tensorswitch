@@ -328,6 +328,7 @@ pixi run python -m tensorswitch_v2 --upsample --auto_multiscale \
 | Argument | Description | Default |
 |----------|-------------|---------|
 | `--submit` | Submit as LSF job | False |
+| `--sync` | With `--submit`: stay running until the submitted job(s), and the jobs they start (pyramid levels), have ended; exit status 1 if one failed. Needed when a caller watches only this command (the Fileglancer app). | False |
 | `-P, --project` | LSF project name | Required with `--submit` |
 | `--memory` | Memory in GB | Auto-calculated |
 | `--wall_time` | Wall time (H:MM) | Auto-calculated |

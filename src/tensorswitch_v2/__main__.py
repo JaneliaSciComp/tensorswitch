@@ -30,6 +30,7 @@ import json
 import shlex
 import math
 import argparse
+import re
 import shutil
 from typing import Optional, Tuple
 
@@ -622,7 +623,7 @@ Supported output formats:
     )
     parser.add_argument(
         "--sync", action="store_true",
-        help="Block until submitted job(s) complete (requires --submit; uses LSF bwait)",
+        help="Block until submitted job(s), and the jobs they start (pyramid level jobs), have ended (requires --submit; uses LSF bwait). Exits with status 1 if one of them failed, so a caller that watches this command sees the failure.",
     )
     parser.add_argument(
         "--project", "-P", type=str, default=None,
@@ -1667,6 +1668,24 @@ def _warn_inferred_axes_before_submit(args):
         pass  # best effort; never block a submission
 
 
+def _sync_wait(job_ids, what="job"):
+    """--sync: stay alive until the submitted job(s), and the jobs that belong to them, have ended.
+
+    Exits with status 1 when one of them failed, so a caller that watches this command (the Fileglancer
+    app) shows it as failed instead of done.
+    """
+    from .utils.job_wait import wait_for_jobs
+
+    ids = [j for j in job_ids if j and str(j).isdigit()]
+    if not ids:
+        return None
+    print(f"\nWaiting for {what} {', '.join(str(i) for i in ids)} to complete (--sync)...", flush=True)
+    outcome = wait_for_jobs(ids)
+    if not outcome["ok"]:
+        sys.exit(1)
+    return outcome
+
+
 def submit_job(args, return_job_id=False):
     """Submit a single LSF bsub job that re-invokes tensorswitch_v2.
 
@@ -2177,6 +2196,8 @@ def _submit_upsample_job(args, verbose=True):
     if result.returncode == 0:
         print("Job submitted successfully.")
         print(result.stdout.strip())
+        match = re.search(r'Job <(\d+)>', result.stdout)
+        return match.group(1) if match else None
     else:
         print(f"Job submission failed (exit code {result.returncode}).")
         if result.stderr:
@@ -2300,6 +2321,8 @@ def submit_downsample_job(args, cumulative_factors):
         if result.stderr:
             print(result.stderr.strip())
         raise RuntimeError(f"bsub failed with exit code {result.returncode}")
+    match = re.search(r'Job <(\d+)>', result.stdout)
+    return match.group(1) if match else None
 
 
 def show_conversion_spec(reader, writer, args, chunk_shape, shard_shape):
@@ -3088,6 +3111,8 @@ def main(argv=None):
                 if result.get('error'):
                     print(f"\nError: {result['error']}")
                     sys.exit(1)
+                if getattr(args, 'sync', False) and not args.dry_run:
+                    _sync_wait(result.get('job_ids') or [], "job(s)")
             else:
                 result = convert_discovered_folder(
                     input_dir=args.input,
@@ -3180,6 +3205,8 @@ def main(argv=None):
                     voxel_size=args.voxel_size,
                     voxel_unit=args.voxel_unit,
                 )
+                if getattr(args, 'sync', False) and not args.dry_run:
+                    _sync_wait(getattr(result, 'job_ids', None) or [], "job(s)")
             else:
                 # Run locally (sequential)
                 result = batch.run_local(
@@ -3274,6 +3301,7 @@ def main(argv=None):
 
             # Submit coordinator job for each dataset
             all_coordinator_jobs = []
+            every_coordinator_job = []
             skipped_count = 0
             for i, s0_path in enumerate(datasets):
                 root_path = os.path.dirname(s0_path)
@@ -3307,6 +3335,7 @@ def main(argv=None):
                     num_levels = result.get('pyramid_plan', {}).get('num_levels', 0)
                     if coordinator_jid:
                         all_coordinator_jobs.append(coordinator_jid)
+                        every_coordinator_job.append(coordinator_jid)
                         print(f"  → Coordinator job {coordinator_jid} ({num_levels} levels)")
                 except Exception as e:
                     print(f"  → Error: {e}")
@@ -3324,6 +3353,8 @@ def main(argv=None):
             if skipped_count > 0:
                 print(f"Skipped {skipped_count} datasets (s1 already exists)")
             print(f"{'='*60}")
+            if getattr(args, 'sync', False):
+                _sync_wait(every_coordinator_job, "coordinator job(s)")
             return
 
         # Single dataset mode (original behavior)
@@ -3360,8 +3391,7 @@ def main(argv=None):
                 print("Each level reads from the previous level: s1←s0, s2←s1, etc.")
                 print("After all jobs complete, root metadata will be updated automatically.")
                 if getattr(args, 'sync', False):                 # --sync: stay alive until the coordinator (and so every level) has ended, so a caller that watches this job (the Fileglancer app) sees it finish when the pyramid does
-                    print(f"\nWaiting for coordinator job {coordinator_job_id} to complete (--sync)...")
-                    os.system(f"bwait -w 'ended({coordinator_job_id})'")
+                    _sync_wait([coordinator_job_id], "coordinator job")
             else:
                 print("\nNo pyramid levels needed - dataset is already at minimum size.")
         else:
@@ -3389,7 +3419,9 @@ def main(argv=None):
 
         if args.submit:
             # Submit upsample job to LSF cluster
-            _submit_upsample_job(args, verbose=verbose)
+            upsample_job = _submit_upsample_job(args, verbose=verbose)
+            if getattr(args, 'sync', False):
+                _sync_wait([upsample_job], "upsample job")
             return
 
         # Determine s0 output path: if output looks like a container root,
@@ -3494,7 +3526,9 @@ def main(argv=None):
 
         if args.submit:
             # Submit as LSF job
-            submit_downsample_job(args, downsample_factors)
+            downsample_job = submit_downsample_job(args, downsample_factors)
+            if getattr(args, 'sync', False):
+                _sync_wait([downsample_job], "downsample job")
         else:
             # Run locally - resolve 'auto' method first
             resolved_method = resolve_downsample_method(args.downsample_method, args.input, getattr(args, 'is_label', False))
@@ -3534,8 +3568,7 @@ def main(argv=None):
                 wait_job_id = pyramid_coord_id
 
         if getattr(args, 'sync', False) and wait_job_id:
-            print(f"\nWaiting for job {wait_job_id} to complete (--sync)...")
-            os.system(f"bwait -w 'ended({wait_job_id})'")
+            _sync_wait([wait_job_id], "job")
 
         return
 
