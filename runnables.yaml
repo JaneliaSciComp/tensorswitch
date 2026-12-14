@@ -59,7 +59,7 @@ runnables:
       - flag: --is-label
         name: Label / Segmentation Data
         type: boolean
-        description: "Input is a segmentation or label volume. Uses mode downsampling for the pyramid (preserves label IDs)."
+        description: "Input is a segmentation or label volume. With Downsample Method on auto, the pyramid uses mode downsampling (preserves label IDs)."
         default: false
 
       - section: Cluster Resources
@@ -178,7 +178,7 @@ runnables:
           - flag: --downsample_method
             name: Downsample Method
             type: enum
-            description: "Downsampling method. 'auto' detects from data type (mean for images, mode for labels)."
+            description: "Downsampling method. 'auto' uses mode (keeps label ids) when Label / Segmentation Data is on, and otherwise looks at the path: mode if it has a label word (label, mask, seg, annotation, binary, instance), else mean (images). For a segmentation without that box, choose mode yourself."
             default: auto
             options:
               - auto

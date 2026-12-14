@@ -442,19 +442,24 @@ def calculate_pyramid_plan(s0_path, min_array_nbytes=None, min_array_shape=None)
     }
 
 
-def resolve_downsample_method(method: str, input_path: str) -> str:
+def resolve_downsample_method(method: str, input_path: str, is_label: bool = False) -> str:
     """
-    Resolve 'auto' downsample method to actual method based on input path.
+    Resolve 'auto' downsample method to actual method.
 
     Args:
         method: Downsample method ('auto', 'mean', 'mode', etc.)
         input_path: Path to input data for heuristic detection
+        is_label: The data was declared a segmentation (--is-label): 'auto' is then 'mode', whatever
+            the path says (a path such as `male_cns.zarr` has no label word and would get 'mean',
+            which blends ids into ids that do not exist)
 
     Returns:
         str: Resolved method ('mean' or 'mode' if input was 'auto')
     """
     if method != 'auto':
         return method
+    if is_label:
+        return 'mode'
 
     # Use filename heuristics to detect label/segmentation data
     # Normalize and split path into components
