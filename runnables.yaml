@@ -20,8 +20,8 @@ runnables:
     parameters:
       - flag: -i
         name: Input Path
-        type: file
-        description: "Path to input file (TIFF, ND2, CZI, IMS, HDF5, N5, Zarr, and 200+ formats). Format is auto-detected from extension."
+        type: string
+        description: "Path to the input: a file (TIFF, ND2, CZI, IMS, HDF5, and 200+ formats) or a folder (a Zarr or N5). Format is auto-detected. To build only the pyramid of a zarr that already has s0, give the same zarr folder here and in Output Path."
         required: true
 
       - flag: -o
@@ -160,12 +160,15 @@ runnables:
 
       - section: Pyramid Settings
         description: >
-          Customize pyramid generation after a conversion (leave Input/Output as your source
-          file and output zarr; the pyramid is generated automatically after conversion, because
-          Generate Multi-Scale Pyramid is on by default).
+          Customize pyramid generation for two use cases:
 
-          To build a pyramid for a zarr that is already converted (Input Path here must be a
-          FILE, so a zarr folder is refused), use the separate app "TensorSwitch Pyramid".
+          1. Conversion + pyramid (default): leave Input/Output as your source file and
+          output zarr. Pyramid is generated automatically after conversion
+          (Generate Multi-Scale Pyramid is on by default).
+
+          2. Pyramid-only (existing zarr): set both Input Path and Output Path to your
+          existing zarr root (e.g. /path/to/output.zarr). TensorSwitch will
+          auto-detect s0 and skip conversion entirely.
         collapsed: true
         parameters:
           - flag: --downsample_method
@@ -319,74 +322,6 @@ runnables:
             type: boolean
             description: "Force the Bio-Formats Java-backed reader for exotic formats not handled by native readers."
             default: false
-
-    resources:
-      cpus: 2
-      memory: "8 GB"
-      walltime: "96:00"
-
-  - id: pyramid
-    type: job
-    name: TensorSwitch Pyramid
-    description: >
-      Build the multi-scale pyramid (s1, s2, ...) of a zarr that already has its base level s0,
-      without converting anything. Use it for a segmentation or label volume (turn on Label /
-      Segmentation Data: mode downsampling keeps the label ids) or for an image volume (mean).
-
-      Level 0 folder is the s0 folder (for example /path/to/volume.zarr/s0). Output folder is the
-      zarr group that holds s0 (for example /path/to/volume.zarr, or
-      /path/to/crop.zarr/labels/my_label); the new levels are written next to s0 and the
-      multiscale metadata is updated.
-    command: pixi run tensorswitch-v2 --auto_multiscale --submit --sync
-    parameters:
-
-      - flag: -i
-        name: Level 0 (s0) Folder
-        type: directory
-        description: "The s0 array folder of the zarr, for example /path/to/volume.zarr/s0."
-        required: true
-
-      - flag: -o
-        name: Output Folder (zarr group that holds s0)
-        type: directory
-        description: "The zarr group folder that contains s0, for example /path/to/volume.zarr. The pyramid levels are written next to s0."
-        required: true
-
-      - flag: --project
-        name: LSF Billing Project
-        type: string
-        description: "LSF project name for cluster job billing (e.g. myproject)."
-        required: true
-
-      - flag: --is-label
-        name: Label / Segmentation Data
-        type: boolean
-        description: "The volume is a segmentation or label volume: mode downsampling (keeps the label ids) and label metadata."
-        default: false
-
-      - flag: --downsample_method
-        name: Downsample Method
-        type: enum
-        description: "'auto' picks mean for images and mode for labels from the data type and the path name; for a segmentation choose mode explicitly."
-        default: auto
-        options:
-          - auto
-          - mean
-          - mode
-          - median
-          - stride
-          - min
-          - max
-
-      - flag: --expansion_factor
-        name: Expansion Factor
-        type: number
-        description: "Expansion microscopy factor (for example 4, 16, 32). Leave blank for data that is not expanded."
-
-      - flag: --per_level_factors
-        name: Per-Level Factors
-        type: string
-        description: "Custom per-level downsampling factors, semicolon-separated (e.g. 1,2,2;1,2,2;2,2,2). Leave blank to auto-calculate from voxel sizes."
 
     resources:
       cpus: 2
