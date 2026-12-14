@@ -3359,6 +3359,9 @@ def main(argv=None):
                 print(f"\nCoordinator will submit {num_levels} level jobs sequentially (chained mode).")
                 print("Each level reads from the previous level: s1←s0, s2←s1, etc.")
                 print("After all jobs complete, root metadata will be updated automatically.")
+                if getattr(args, 'sync', False):                 # --sync: stay alive until the coordinator (and so every level) has ended, so a caller that watches this job (the Fileglancer app) sees it finish when the pyramid does
+                    print(f"\nWaiting for coordinator job {coordinator_job_id} to complete (--sync)...")
+                    os.system(f"bwait -w 'ended({coordinator_job_id})'")
             else:
                 print("\nNo pyramid levels needed - dataset is already at minimum size.")
         else:
