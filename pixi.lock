@@ -6199,8 +6199,8 @@ packages:
   requires_python: '>=3.11'
 - pypi: ./
   name: tensorswitch
-  version: 2.1.1
-  sha256: 4d2d17dae0ba132bb9baff12192a0a1e416ee902d469741234faff998cc243e3
+  version: 2.2.0
+  sha256: 3948fc2c2de290d08c157da6f35c8c27e007a3bee43189e50b3c4fc40d782d48
   requires_dist:
   - tensorstore>=0.1.85,<0.2
   - psutil
