@@ -19,10 +19,14 @@ runnables:
     command: pixi run tensorswitch-v2 --submit --sync
     parameters:
       - flag: -i
-        name: Input Path
-        type: string
-        description: "Path to the input: a file (TIFF, ND2, CZI, IMS, HDF5, and 200+ formats) or a folder (a Zarr or N5). Format is auto-detected. To build only the pyramid of a zarr that already has s0, give the same zarr folder here and in Output Path."
-        required: true
+        name: Input File
+        type: file
+        description: "Give the input as a FILE here (TIFF, ND2, CZI, IMS, HDF5, and 200+ formats), or as a folder in Input Folder below: exactly one of the two. Format is auto-detected from the extension."
+
+      - flag: --input
+        name: Input Folder (Zarr / N5)
+        type: directory
+        description: "Give the input as a FOLDER here (a Zarr or N5), or as a file in Input File above: exactly one of the two. To build only the pyramid of a zarr that already has s0, choose the same zarr folder here and in Output Path."
 
       - flag: -o
         name: Output Path
