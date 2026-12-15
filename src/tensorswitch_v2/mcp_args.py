@@ -16,6 +16,7 @@ from typing import Any, Dict, List
 # (mcp parameter, cli flag, kind, values that mean "not set")
 #   value : [flag, str(v)]            flag : [flag] when truthy
 #   list  : [flag, *items]            repeat: [flag, item] for each item
+#   paths : [flag, *items], the items split on ";" or a new line only (a path may hold spaces and commas)
 SPEC = [
     ("input_path", "-i", "value", ("", None)),
     ("output_path", "-o", "value", ("", None)),
@@ -52,6 +53,9 @@ SPEC = [
     ("input_axes", "--input_axes", "value", ("", None)),
     ("apply_tiff_orientation", "--apply_tiff_orientation", "flag", (False, None)),
     ("relabel_axis", "--relabel_axis", "repeat", ("", None, [])),
+    ("channel_files", "--channel-files", "paths", ("", None, [])),
+    ("channel_pattern", "--channel-pattern", "value", ("", None)),
+    ("channel_names", "--channel-names", "paths", ("", None, [])),
     ("expand_to_5d", "--expand-to-5d", "flag", (False, None)),
     ("axes_order", "--axes_order", "value", ("", None)),
     ("use_bioio", "--use_bioio", "flag", (False, None)),
@@ -78,9 +82,6 @@ NOT_EXPOSED = {
     "image_only": "folder batch mode, not exposed yet",
     "labels_only": "folder batch mode, not exposed yet",
     "pattern": "folder batch mode, not exposed yet (see discover_datasets)",
-    "channel_files": "channel stack of several single-channel files, not exposed yet (CLI only)",
-    "channel_pattern": "channel stack written as a {c} pattern, not exposed yet (CLI only)",
-    "channel_names": "names for a channel stack, not exposed yet (CLI only)",
     "recursive": "folder batch mode, not exposed yet",
     "max_concurrent": "folder batch mode, not exposed yet",
     "skip_existing": "folder batch mode, not exposed yet",
@@ -124,6 +125,13 @@ def _items(value: Any) -> List[str]:
     return [str(v) for v in value]
 
 
+def _paths(value: Any) -> List[str]:
+    """'a.tif;b.tif' / 'a.tif<newline>b.tif' / ['a.tif', 'b.tif'] -> ['a.tif', 'b.tif'] (a path may hold spaces and commas)"""
+    if isinstance(value, str):
+        return [t.strip() for t in value.replace("\n", ";").split(";") if t.strip()]
+    return [str(v) for v in value]
+
+
 def build_argv(params: Dict[str, Any]) -> List[str]:
     """CLI argument list for the given MCP parameters (unset values are left out)."""
     argv: List[str] = ["--quiet"]
@@ -142,6 +150,8 @@ def build_argv(params: Dict[str, Any]) -> List[str]:
             argv += [flag, str(value)]
         elif kind == "list":
             argv += [flag, *_items(value)]
+        elif kind == "paths":
+            argv += [flag, *_paths(value)]
         elif kind == "repeat":
             specs = [s.strip() for s in (value.replace(";", " ").split() if isinstance(value, str) else value)]
             for spec in specs:

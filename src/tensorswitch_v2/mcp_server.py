@@ -44,6 +44,32 @@ mcp = FastMCP("tensorswitch")
 _PLACEHOLDER_VOXEL_NOTE = "No voxel size found for axis"
 
 
+def _channel_stack(params: dict, input_path: str):
+    """channel_files / channel_pattern replace input_path (the CLI refuses both). Returns (the path the checks and messages use: the first channel file, else input_path, an error JSON or None);
+    params["input_path"] is cleared so no `-i` is built next to the channels."""
+    from tensorswitch_v2.mcp_args import _paths
+    files = _paths(params.get("channel_files") or "")
+    pattern = str(params.get("channel_pattern") or "").strip()
+    if not files and not pattern:
+        if _paths(params.get("channel_names") or ""):
+            return input_path, json.dumps({"error": "validation_error", "message": "channel_names needs channel_files or channel_pattern"}, indent=2)
+        return input_path, None
+    if input_path or (files and pattern):
+        return input_path, json.dumps({"error": "validation_error", "message": "give input_path OR channel_files OR channel_pattern: they replace each other"}, indent=2)
+    params["input_path"] = ""
+    return (files[0] if files else pattern.replace("{c}", "0")), None
+
+
+def _resolve_stack(args):
+    """The channel list of a parsed call (pattern expanded, files checked), or an error JSON."""
+    from tensorswitch_v2.__main__ import _resolve_channel_args
+    try:
+        _resolve_channel_args(args)
+    except (ValueError, FileNotFoundError, PermissionError) as e:
+        return json.dumps({"error": "validation_error", "message": str(e)}, indent=2)
+    return None
+
+
 def _relevant(notes: list, voxel_size: str) -> list:
     """Drop the 'using placeholder 1.0' note when the caller gave voxel_size (the placeholder is unused)."""
     return [n for n in notes if not (voxel_size and n.startswith(_PLACEHOLDER_VOXEL_NOTE))]
@@ -401,6 +427,9 @@ def convert(
     relabel_axis: str = "",
     output_offset: str = "",
     target_shape: str = "",
+    channel_files: str = "",
+    channel_pattern: str = "",
+    channel_names: str = "",
 ) -> str:
     """Convert a microscopy dataset between formats, in-process (datasets up to 2 GB).
 
@@ -479,6 +508,13 @@ def convert(
             and data_type="labels".
         target_shape: Shape of the target container for output_offset, in the container's own axis order,
             comma-separated (read from the container if empty).
+        channel_files: One single-channel source per channel of ONE volume, in channel order, separated by ";" or a
+            new line (any format TensorSwitch reads). They are stacked into one array with a leading c axis
+            (c,z,y,x). Shape, dtype, axes and voxel size (0.5%) must agree, otherwise the call stops and names the
+            file. Give input_path as "" when you use this (or channel_pattern).
+        channel_pattern: The same, as one path with {c} for the channel number counted from 0, e.g.
+            "/data/cell1/Channel_{c}/Acquisition.tif". A channel missing in the middle is an error.
+        channel_names: Names of the channels, in order, separated by ";", for the output's channel labels.
     """
     params = dict(locals())
     try:
@@ -499,6 +535,9 @@ def convert(
 
         input_path = params["input_path"] = input_path.strip()
         output_path = params["output_path"] = output_path.strip()
+        input_path, bad = _channel_stack(params, input_path)
+        if bad:
+            return bad
 
         # Same path as the CLI: build argv -> real parser -> preset -> run_conversion.
         parse_errors = io.StringIO()
@@ -509,6 +548,9 @@ def convert(
             detail = [l for l in parse_errors.getvalue().strip().splitlines() if l.strip()]
             return json.dumps({"error": "validation_error",
                                "message": detail[-1] if detail else "invalid arguments"}, indent=2)
+        bad = _resolve_stack(args)
+        if bad:
+            return bad
         _apply_preset(args)
 
         # Size guard: refuse large datasets (the bbox volume counts when one is given)
@@ -927,6 +969,9 @@ def submit_job(
     relabel_axis: str = "",
     output_offset: str = "",
     target_shape: str = "",
+    channel_files: str = "",
+    channel_pattern: str = "",
+    channel_names: str = "",
 ) -> str:
     """Submit a conversion job to the LSF cluster (bsub).
 
@@ -1001,6 +1046,13 @@ def submit_job(
             add_to_existing and data_type="labels".
         target_shape: Shape of the target container for output_offset, in the container's own axis order,
             comma-separated (read from the container if empty).
+        channel_files: One single-channel source per channel of ONE volume, in channel order, separated by ";" or a
+            new line (any format TensorSwitch reads). They are stacked into one array with a leading c axis
+            (c,z,y,x). Shape, dtype, axes and voxel size (0.5%) must agree, otherwise the call stops and names the
+            file. Give input_path as "" when you use this (or channel_pattern).
+        channel_pattern: The same, as one path with {c} for the channel number counted from 0, e.g.
+            "/data/cell1/Channel_{c}/Acquisition.tif". A channel missing in the middle is an error.
+        channel_names: Names of the channels, in order, separated by ";", for the output's channel labels.
     """
     params = dict(locals())
     try:
@@ -1019,6 +1071,9 @@ def submit_job(
 
         input_path = params["input_path"] = input_path.strip()
         output_path = params["output_path"] = output_path.strip()
+        input_path, bad = _channel_stack(params, input_path)
+        if bad:
+            return bad
 
         # Validate paths are on shared storage (LSF nodes can't see /tmp)
         for label, p in [("input_path", input_path), ("output_path", output_path)]:
@@ -1044,6 +1099,9 @@ def submit_job(
             detail = [l for l in parse_errors.getvalue().strip().splitlines() if l.strip()]
             return json.dumps({"error": "validation_error",
                                "message": detail[-1] if detail else "invalid arguments"}, indent=2)
+        bad = _resolve_stack(args)
+        if bad:
+            return bad
         _apply_preset(args)
 
         # auto_multiscale on an existing dataset (same input and output): pyramid only.

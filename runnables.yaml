@@ -21,7 +21,7 @@ runnables:
       - flag: -i
         name: Input File
         type: file
-        description: "Give the input as a FILE here (TIFF, ND2, CZI, IMS, HDF5, and 200+ formats), or as a folder in Input Folder below: exactly one of the two. Format is auto-detected from the extension."
+        description: "Give the input as a FILE here (TIFF, ND2, CZI, IMS, HDF5, and 200+ formats), or as a folder in Input Folder below, or as several single-channel files in Channels from Several Files: exactly one of the three. Format is auto-detected from the extension."
 
       - flag: --input
         name: Input Folder (Zarr / N5)
@@ -61,6 +61,24 @@ runnables:
         type: boolean
         description: "Input is a segmentation or label volume. With Downsample Method on auto, the pyramid uses mode downsampling (preserves label IDs)."
         default: false
+
+      - section: Channels from Several Files
+        description: "One single-channel file per channel of ONE volume (for example Channel_0/Acquisition.tif, Channel_1/Acquisition.tif, or fused_tp_0_ch_0.tif, fused_tp_0_ch_1.tif). They are stacked into one array with a leading c axis (c,z,y,x). Use either Channel Files or Channel Pattern, and leave Input File and Input Folder empty. All channels must have the same shape, data type, axes and voxel size (within 0.5%), otherwise the job stops and names the file."
+        parameters:
+          - flag: --channel-files
+            name: Channel Files
+            type: string
+            description: "The channel files in channel order, separated by a semicolon (any format TensorSwitch reads, all the same format), for example /data/cell1/Channel_0/Acquisition.tif;/data/cell1/Channel_1/Acquisition.tif. Leave blank when you give a pattern or a single input."
+
+          - flag: --channel-pattern
+            name: Channel Pattern
+            type: string
+            description: "One path with {c} for the channel number, counted from 0, for example /data/cell1/Channel_{c}/Acquisition.tif. TensorSwitch takes channel 0, 1, 2 ... until a file is missing and stops with an error if a channel is missing in the middle. Leave blank when you give Channel Files or a single input."
+
+          - flag: --channel-names
+            name: Channel Names
+            type: string
+            description: "Names of the channels, in order, separated by a semicolon (for example 561 Mi1 cells;488 total protein). Optional; one name per file."
 
       - section: Cluster Resources
         description: >

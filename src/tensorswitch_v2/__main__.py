@@ -3021,6 +3021,12 @@ def _resolve_channel_args(args):
             raise ValueError("--channel-names needs --channel-files or --channel-pattern")
         return
     from .readers.channel_stack import ChannelStackError, expand_channel_pattern
+
+    def _split(items):                                              # a form field holds one string: `a.tif;b.tif` (or one per line) is the list
+        return [p.strip() for it in (items or []) for p in re.split(r"[;\n]", it) if p.strip()]
+    files = _split(files) or None
+    if getattr(args, 'channel_names', None):
+        args.channel_names = _split(args.channel_names)
     if files and pattern:
         raise ValueError("use --channel-files or --channel-pattern, not both")
     if args.input:

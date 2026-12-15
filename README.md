@@ -359,6 +359,8 @@ pixi run python -m tensorswitch_v2 --upsample --auto_multiscale \
 | `--channel-pattern` | The same, written as one path with `{c}` for the channel number counted from 0, e.g. `'/data/cell1/Channel_{c}/Acquisition.tif'`. A missing channel in the middle is an error. |
 | `--channel-names` | Names of the channels, in order, for the output's channel labels. |
 
+A form field holds one string, so `--channel-files` and `--channel-names` also accept their values separated by `;` or a new line (this is how the Fileglancer app and the MCP tools pass them). In the MCP tools `convert` and `submit_job` the parameters are `channel_files`, `channel_pattern` and `channel_names`, with `input_path` given as an empty string; in the Fileglancer app they are the section "Channels from Several Files".
+
 ### Layout Preservation
 
 | Argument | Description |

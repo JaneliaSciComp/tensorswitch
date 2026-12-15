@@ -154,3 +154,44 @@ def test_the_job_a_submit_starts_gets_the_channels_and_never_input_as_well(tmp_p
     args = parse_args(inner[start:])
     _resolve_channel_args(args)                                                                      # the re-invoked command is valid on its own
     assert args.channel_files == paths and args.channel_names == ["a", "b", "c"] and args.input == paths[0]
+
+
+# ---------------- the MCP tools ----------------
+def test_the_mcp_arguments_carry_the_channels_and_split_paths_only_on_semicolons_and_new_lines():
+    from tensorswitch_v2.mcp_args import build_argv
+    argv = build_argv({"input_path": "", "output_path": "/o.zarr", "channel_files": "/a b/c0,1.tif;/a b/c1.tif\n/a b/c2.tif", "channel_names": "red cells; green"})
+    assert argv[argv.index("--channel-files") + 1:argv.index("--channel-files") + 4] == ["/a b/c0,1.tif", "/a b/c1.tif", "/a b/c2.tif"]
+    assert argv[argv.index("--channel-names") + 1:argv.index("--channel-names") + 3] == ["red cells", "green"] and "-i" not in argv
+    assert "--channel-pattern" in build_argv({"channel_pattern": "/x/Channel_{c}/a.tif"}) and "--channel-files" not in build_argv({"channel_files": ""})
+
+
+def test_the_mcp_convert_stacks_the_channels_and_refuses_input_path_next_to_them(tmp_path, channels):
+    import json as _json
+    pytest.importorskip("mcp")
+    from tensorswitch_v2 import mcp_server as m
+    arrays, paths = channels
+    out = str(tmp_path / "mcp_out.zarr")
+    done = _json.loads(m.convert(input_path="", output_path=out, channel_files=";".join(paths), channel_names="a;b;c"))
+    assert done.get("status") == "success", done
+    got = ts.open({"driver": "zarr3", "kvstore": {"driver": "file", "path": os.path.join(out, "raw", "s0")}}).result()
+    assert got.shape == (3, *SHAPE) and np.array_equal(got.read().result(), np.stack(arrays))
+    both = _json.loads(m.convert(input_path=paths[0], output_path=str(tmp_path / "x.zarr"), channel_files=";".join(paths)))
+    assert both["error"] == "validation_error" and "replace each other" in both["message"]
+    bad = _json.loads(m.convert(input_path="", output_path=str(tmp_path / "y.zarr"), channel_pattern=str(tmp_path / "Nope_{c}.tif")))
+    assert bad["error"] == "validation_error" and "channel 0" in bad["message"]
+    names_only = _json.loads(m.convert(input_path=paths[0], output_path=str(tmp_path / "z.zarr"), channel_names="a;b"))
+    assert names_only["error"] == "validation_error"
+
+
+def test_a_form_field_with_the_files_separated_by_semicolons_is_the_list(tmp_path, channels):
+    """The Fileglancer app has one text field per option: `a.tif;b.tif` (or one path per line) is the channel list, `x;y;z` the names."""
+    arrays, paths = channels
+    out = str(tmp_path / "form.zarr")
+    cli_main(["--channel-files", ";".join(paths), "--channel-names", "red;green;blue", "-o", out, "--quiet"])
+    omero = json.load(open(os.path.join(out, "raw", "zarr.json")))["attributes"]["ome"]["omero"]
+    assert [c["label"] for c in omero["channels"]] == ["red", "green", "blue"]
+    store = ts.open({"driver": "zarr3", "kvstore": {"driver": "file", "path": os.path.join(out, "raw", "s0")}}).result()
+    assert store.shape == (3, *SHAPE)
+    out2 = str(tmp_path / "form2.zarr")
+    cli_main(["--channel-files", "\n".join(paths), "-o", out2, "--quiet"])                                   # one path per line works too
+    assert ts.open({"driver": "zarr3", "kvstore": {"driver": "file", "path": os.path.join(out2, "raw", "s0")}}).result().shape == (3, *SHAPE)
