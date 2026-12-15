@@ -3,6 +3,7 @@ MCP submit_job runs the CLI's own parser, preset and submit code, so every CLI
 option reaches the cluster command. bsub is mocked; nothing is queued.
 """
 
+import gc
 import grp
 import json
 import os
@@ -27,6 +28,7 @@ GROUP = grp.getgrgid(os.getgid()).gr_name   # a project name that has a matching
 def work():
     path = tempfile.mkdtemp(dir=os.path.expanduser("~"), prefix=".ts_submit_job_")
     yield path
+    gc.collect()                                   # NFS keeps a hidden .nfs file in the folder while a file the test opened is still open; free it first
     shutil.rmtree(path, ignore_errors=True)
 
 

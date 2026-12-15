@@ -3,6 +3,7 @@ Output group handling: cluster jobs run under the project's group, local outputs
 take the group of their parent folder.
 """
 
+import gc
 import grp
 import os
 import shlex
@@ -167,6 +168,7 @@ class TestSubmitUsesProjectGroup:
         # the MCP refuses /tmp paths (invisible to LSF nodes), so work under $HOME
         path = tempfile.mkdtemp(dir=os.path.expanduser("~"), prefix=".ts_group_test_")
         yield path
+        gc.collect()                                   # NFS keeps a hidden .nfs file in the folder while a file the test opened is still open; free it first
         shutil.rmtree(path, ignore_errors=True)
 
     def _submit(self, shared_dir, project):

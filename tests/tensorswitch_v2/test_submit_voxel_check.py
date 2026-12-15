@@ -6,6 +6,7 @@ up after the job had waited in the queue. submit_job (CLI and MCP) therefore
 checks the reader first, whether or not resources are auto-calculated.
 """
 
+import gc
 import json
 import os
 from argparse import Namespace
@@ -110,6 +111,7 @@ def test_submit_with_all_resources_explicit_does_not_crash():
         assert cmd[cmd.index("-n") + 1] == "2"
         assert cmd[cmd.index("-M") + 1] == "30GB"
     finally:
+        gc.collect()                                   # NFS keeps a hidden .nfs file in the folder while a file the test opened is still open; free it first
         shutil.rmtree(work, ignore_errors=True)
 
 

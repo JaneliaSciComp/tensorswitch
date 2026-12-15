@@ -3,6 +3,7 @@
 The waiting itself (bwait + reading the final job states back) is tested with a fake LSF; the call sites in the CLI are
 tested with a mocked bsub and a recorded wait.
 """
+import gc
 import contextlib
 import grp
 import io
@@ -128,6 +129,7 @@ GROUP = grp.getgrgid(os.getgid()).gr_name
 def work():
     path = tempfile.mkdtemp(dir=os.path.expanduser("~"), prefix=".ts_sync_")
     yield path
+    gc.collect()                                   # NFS keeps a hidden .nfs file in the folder while a file the test opened is still open; free it first
     shutil.rmtree(path, ignore_errors=True)
 
 

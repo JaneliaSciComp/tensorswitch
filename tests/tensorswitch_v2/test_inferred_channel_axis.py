@@ -3,6 +3,7 @@ HDF5 has no axis names; a first dimension of 10 or less is guessed to be a chann
 short z-stack comes out as axes c,y,x with no z. That must be reported, not silent.
 """
 
+import gc
 import contextlib
 import io
 import warnings
@@ -131,6 +132,7 @@ class TestMcpReportsWarnings:
                                                    voxel_size="8,8,40", memory=15, wall_time="0:10", cores=1))
             assert result["status"] == "submitted" and any("relabel_axis" in w for w in result["warnings"])
         finally:
+            gc.collect()                                   # NFS keeps a hidden .nfs file in the folder while a file the test opened is still open; free it first
             shutil.rmtree(work, ignore_errors=True)
 
 
