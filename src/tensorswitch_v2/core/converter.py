@@ -635,7 +635,8 @@ class DistributedConverter:
         # Capping shard to native Z=1 created hundreds of thousands of tiny
         # shard files for CZI/ND2 sources, causing OOM and poor performance.
         from ..readers.base import DaskReader
-        if isinstance(self.reader, DaskReader):
+        from ..readers.channel_stack import ChannelStackReader
+        if isinstance(self.reader, (DaskReader, ChannelStackReader)):
             native = getattr(self.reader, '_native_chunk_shape', None)
             if native is not None:
                 # If channel was squeezed, remove that dim from native too

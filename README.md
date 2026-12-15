@@ -355,6 +355,9 @@ pixi run python -m tensorswitch_v2 --upsample --auto_multiscale \
 | `--use_bioio` | Force BIOIO adapter (Tier 3, Python plugins) |
 | `--use_bioformats` | Force Bio-Formats reader (Tier 4, Java-backed, 150+ formats) |
 | `--dataset_path` | Path within container (e.g., `s0` for N5) |
+| `--channel-files` | One single-channel source per channel of ONE volume, in channel order (any format TensorSwitch reads), stacked into one `c,z,y,x` array. Use instead of `-i`. Shape, dtype, axes and voxel size (within 0.5%) must agree, otherwise it stops and names the file. |
+| `--channel-pattern` | The same, written as one path with `{c}` for the channel number counted from 0, e.g. `'/data/cell1/Channel_{c}/Acquisition.tif'`. A missing channel in the middle is an error. |
+| `--channel-names` | Names of the channels, in order, for the output's channel labels. |
 
 ### Layout Preservation
 

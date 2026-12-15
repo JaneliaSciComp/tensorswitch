@@ -58,6 +58,7 @@ from .czi import CZIReader
 from .nifti import NIfTIReader
 from .mrc import MRCReader
 from .png import PngReader
+from .channel_stack import ChannelStackReader
 
 # Tier 3: BIOIO Adapter (Python plugins)
 from .bioio_adapter import BIOIOReader
@@ -71,7 +72,7 @@ __all__ = [
     # Tier 1
     'N5Reader', 'Zarr3Reader', 'Zarr2Reader', 'PrecomputedReader',
     # Tier 2
-    'TiffReader', 'ND2Reader', 'IMSReader', 'HDF5Reader', 'CZIReader', 'NIfTIReader',
+    'ChannelStackReader', 'TiffReader', 'ND2Reader', 'IMSReader', 'HDF5Reader', 'CZIReader', 'NIfTIReader',
     'MRCReader', 'PngReader',
     # Tier 3
     'BIOIOReader',

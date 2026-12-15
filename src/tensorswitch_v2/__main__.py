@@ -338,6 +338,21 @@ Supported output formats:
         "--output", "-o", default=None,
         help="Output path. For single file: output.zarr, For batch: output directory.",
     )
+    parser.add_argument(
+        "--channel-files", nargs="+", dest="channel_files", default=None, metavar="PATH",
+        help="One single-channel source per channel of ONE volume, in channel order (any format TensorSwitch reads: TIFF, Zarr, N5, ...). "
+             "They are stacked into one array with a leading c axis (c,z,y,x). All must have the same shape, dtype, axes and voxel size "
+             "(within 0.5%%), otherwise the conversion stops and names the file. Use instead of -i.",
+    )
+    parser.add_argument(
+        "--channel-pattern", dest="channel_pattern", default=None, metavar="PATTERN",
+        help="Like --channel-files, written as one path with {c} for the channel number counted from 0, e.g. "
+             "'/data/cell1/Channel_{c}/Acquisition.tif'. Stops when a channel is missing in the middle.",
+    )
+    parser.add_argument(
+        "--channel-names", nargs="+", dest="channel_names", default=None, metavar="NAME",
+        help="Names of the channels, in order (one per file), for the output metadata.",
+    )
 
     # Output format
     parser.add_argument(
@@ -1286,6 +1301,10 @@ def create_reader(args):
     """Create a reader from CLI arguments using auto-detection."""
     from .api.readers import Readers
 
+    if getattr(args, 'channel_files', None):
+        from .readers.channel_stack import ChannelStackReader
+        return ChannelStackReader(args.channel_files, channel_names=getattr(args, 'channel_names', None))
+
     path = args.input
     path_lower = path.lower()
 
@@ -1804,6 +1823,10 @@ def submit_job(args, return_job_id=False):
         "--output", args.output,
         "--output_format", args.output_format,
     ]
+    if getattr(args, 'channel_files', None):
+        reinvoke += ["--channel-files", *args.channel_files]
+        if getattr(args, 'channel_names', None):
+            reinvoke += ["--channel-names", *args.channel_names]
     if args.dataset_path:
         reinvoke += ["--dataset_path", args.dataset_path]
     if args.level_path != "s0":
@@ -2959,9 +2982,37 @@ def _apply_post_conversion_metadata(args, final_output, group):
         apply_preset_to_container(final_output)      # the finalizer rewrote zarr.json files: group miaai, group read+execute, no group write
 
 
+def _resolve_channel_args(args):
+    """--channel-files / --channel-pattern: one list of channel sources in args.channel_files; args.input becomes the first one
+    (naming, job names and input checks read it). Combined with -i, or with a single file, is an error."""
+    files = getattr(args, 'channel_files', None)
+    pattern = getattr(args, 'channel_pattern', None)
+    if not files and not pattern:
+        if getattr(args, 'channel_names', None):
+            raise ValueError("--channel-names needs --channel-files or --channel-pattern")
+        return
+    from .readers.channel_stack import ChannelStackError, expand_channel_pattern
+    if files and pattern:
+        raise ValueError("use --channel-files or --channel-pattern, not both")
+    if args.input:
+        raise ValueError("--channel-files/--channel-pattern replace -i: give the channels there, not -i as well")
+    try:
+        args.channel_files = list(files) if files else expand_channel_pattern(pattern)
+        if len(args.channel_files) < 2:
+            raise ChannelStackError("a channel stack needs at least two files; for one file use -i")
+        for path in args.channel_files:
+            validate_input_path(path, allow_directory=True)
+        if args.channel_names and len(args.channel_names) != len(args.channel_files):
+            raise ChannelStackError(f"{len(args.channel_names)} channel names for {len(args.channel_files)} files")
+    except ChannelStackError as e:
+        raise ValueError(f"--channel-files/--channel-pattern: {e}") from None
+    args.input = args.channel_files[0]
+
+
 def main(argv=None):
     """Run single-process conversion, downsampling, or submit LSF job."""
     args = parse_args(argv)
+    _resolve_channel_args(args)
 
     _apply_preset(args)
     from .utils.output_group import apply_preset_permissions

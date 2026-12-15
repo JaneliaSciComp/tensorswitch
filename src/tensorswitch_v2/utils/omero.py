@@ -530,6 +530,11 @@ def extract_channel_info(
     """
     fmt = (source_format or '').lower()
 
+    # A channel stack (--channel-files): the names the user gave, one per channel; one file's own XML describes one channel only
+    if raw_metadata.get('channel_files'):
+        names = raw_metadata.get('channel_names')
+        return [ChannelInfo(name=n) for n in names] if names else None
+
     # CZI: use raw_xml with CZI-specific parser
     if fmt == 'czi':
         raw_xml = raw_metadata.get('raw_xml')
