@@ -1476,6 +1476,24 @@ def _renamed_axes(args, axes_order):
     return renamed
 
 
+def _axes_from_reader_metadata(reader, ndim):
+    """The real axis names (lower case) of an OME-NGFF source whose TensorStore labels are synthetic `dim_N` (a BigStitcher-Spark fusion opened at its bare array: only the parent group has the names):
+    from the reader's multiscales, else from the parent folder's .zattrs. None when they are not there or do not match `ndim`."""
+    try:
+        multiscales = (reader.get_metadata() or {}).get('multiscales') or []
+        if not multiscales:
+            parent = os.path.join(os.path.dirname(reader.path), '.zattrs')
+            if os.path.isfile(parent):
+                with open(parent) as f:
+                    multiscales = json.load(f).get('multiscales', [])
+        axes = multiscales[0].get('axes', []) if multiscales else []
+        if axes and len(axes) == ndim:
+            return [(a['name'] if isinstance(a, dict) else a).lower() for a in axes]
+    except Exception:
+        pass
+    return None
+
+
 def _get_input_metadata(args):
     """Read input shape, dtype, and axes for resource estimation.
 
@@ -1492,6 +1510,8 @@ def _get_input_metadata(args):
         if labels and all(labels):
             # Normalize 'channel' to 'c'
             axes_order = ['c' if l.lower() == 'channel' else l.lower() for l in labels]
+            if all(re.match(r'^dim_\d+$', a) for a in axes_order):       # synthetic labels: take the real names from the OME metadata, or the channels are counted as space (a 2-channel volume looked like half its size)
+                axes_order = _axes_from_reader_metadata(reader, len(store.shape)) or axes_order
 
     _warn_if_inferred_channel_axis(args, reader, axes_order)
 

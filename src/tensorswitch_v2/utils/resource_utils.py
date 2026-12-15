@@ -289,10 +289,12 @@ def estimate_shard_info(
             spatial = adaptive_spatial_chunk(volume_shape, dtype_str)
             shape = build_default_shape(volume_shape, axes_order, spatial)
 
-    # Calculate total shards/chunks
+    # Calculate total shards/chunks. A shard/chunk shape with fewer values than the volume has axes (the preset's 512,512,512 on a c,z,y,x volume) is padded
+    # on the left with 1, exactly as the writer does ("Auto-padded shard_shape to match 4D input"), so a leading channel axis counts: 2 channels = twice the shards.
+    padded = [1] * max(0, len(volume_shape) - len(shape)) + list(shape)
     total = 1
     for i, dim in enumerate(volume_shape):
-        s = shape[i] if i < len(shape) else shape[-1]
+        s = padded[i] if i < len(padded) else padded[-1]
         total *= math.ceil(dim / s)
 
     return shape, total
