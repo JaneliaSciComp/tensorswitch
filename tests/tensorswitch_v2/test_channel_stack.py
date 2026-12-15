@@ -129,3 +129,28 @@ def test_channels_of_different_formats_stack_and_the_names_reach_the_output(tmp_
     cli_main(["--channel-files", *paths, "--channel-names", "red", "green", "blue", "-o", out, "--quiet"])
     omero = json.load(open(os.path.join(out, "raw", "zarr.json")))["attributes"]["ome"]["omero"]
     assert [c["label"] for c in omero["channels"]] == ["red", "green", "blue"]
+
+
+def test_the_job_a_submit_starts_gets_the_channels_and_never_input_as_well(tmp_path, channels):
+    """--submit re-invokes tensorswitch_v2 on the node: the command it builds must itself be valid (the channels, not -i as well)."""
+    import shlex
+    import subprocess
+    from unittest import mock
+    from tensorswitch_v2.__main__ import _resolve_channel_args, parse_args
+    arrays, paths = channels
+    seen = []
+
+    def fake_run(cmd, *a, **k):
+        seen.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout="Job <4242> is submitted.", stderr="")
+
+    with mock.patch("subprocess.run", side_effect=fake_run):
+        cli_main(["--channel-files", *paths, "--channel-names", "a", "b", "c", "-o", str(tmp_path / "s.zarr"), "--submit", "-P", "miaai",
+                  "--cores", "2", "--memory", "8", "--wall_time", "1:00", "--quiet"])
+    bsub = next(c for c in seen if c and c[0] == "bsub")
+    inner = shlex.split(bsub[bsub.index("-c") + 1])
+    start = inner.index("tensorswitch_v2") + 1                                                       # after `... python -m tensorswitch_v2`
+    assert "--input" not in inner and inner.count("--channel-files") == 1 and "--channel-names" in inner
+    args = parse_args(inner[start:])
+    _resolve_channel_args(args)                                                                      # the re-invoked command is valid on its own
+    assert args.channel_files == paths and args.channel_names == ["a", "b", "c"] and args.input == paths[0]

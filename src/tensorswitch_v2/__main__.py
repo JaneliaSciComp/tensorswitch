@@ -1819,7 +1819,7 @@ def submit_job(args, return_job_id=False):
     # Build re-invocation command (conversion args only, no LSF-only args)
     reinvoke = [
         sys.executable, "-m", "tensorswitch_v2",
-        "--input", args.input,
+        *([] if getattr(args, 'channel_files', None) else ["--input", args.input]),     # a channel stack is given by its files, never by -i as well (args.input is only the first file here)
         "--output", args.output,
         "--output_format", args.output_format,
     ]
