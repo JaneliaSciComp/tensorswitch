@@ -1509,6 +1509,19 @@ def _get_input_metadata(args):
     return tuple(store.shape), dtype_name, axes_order
 
 
+def _shape_after_bbox(volume_shape, axes_order, bbox_size):
+    """(shape, axes_order) of the subvolume a --bbox cuts, for the resource estimate. The box sizes replace the trailing axes the box covers (z, y, x); a leading axis of size 1 is dropped
+    (a singleton channel or time point is squeezed), but channels or time points above 1 stay: they are written too (a 2-channel volume is twice the work of its box)."""
+    n = len(volume_shape)
+    if n <= len(bbox_size):
+        return tuple(bbox_size[:n]), axes_order
+    lead = [(i, v) for i, v in enumerate(volume_shape[:n - len(bbox_size)]) if v > 1]
+    shape = tuple(v for _, v in lead) + tuple(bbox_size)
+    if axes_order and len(axes_order) == n:
+        axes_order = [axes_order[i] for i, _ in lead] + list(axes_order[n - len(bbox_size):])
+    return shape, axes_order
+
+
 def _estimate_shard_info(args, volume_shape, dtype_str, axes_order=None):
     """Estimate shard/chunk shape and count for resource calculation.
 
@@ -1743,11 +1756,7 @@ def submit_job(args, return_job_id=False):
         # When --bbox is used, estimate resources from the bbox subvolume, not the full source
         if getattr(args, 'bbox', None):
             bbox_origin, bbox_size = parse_bbox(args.bbox)
-            # bbox_size has same number of spatial dims; squeeze singleton channel if present
-            if len(volume_shape) == len(bbox_size) + 1:
-                volume_shape = bbox_size
-            else:
-                volume_shape = bbox_size[:len(volume_shape)]
+            volume_shape, axes_order = _shape_after_bbox(volume_shape, axes_order, bbox_size)
             print(f"  Bbox applied for resource estimation: size={bbox_size}")
 
         shard_shape, total_shards = _estimate_shard_info(args, volume_shape, dtype_str, axes_order)
