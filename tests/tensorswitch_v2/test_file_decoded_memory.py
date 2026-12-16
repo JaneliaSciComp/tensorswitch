@@ -52,3 +52,12 @@ def test_the_single_job_sizes_a_tiff_by_its_raw_size_and_keeps_explicit_cores(tm
     assert mem < 45
     cores, mem = _submit(base + ["--cores", "2"], [2, 1863, 2700, 2800], False, capsys)
     assert cores == 2                                                           # a person's cores are never changed
+
+
+def test_a_slow_tiff_gets_a_wall_time_that_covers_its_measured_speed():
+    """#576, Dec 16 2026: 504 shards of a 101 GB TIFF ran at 19 s per shard; the estimate (1 h) killed the job at 193 shards."""
+    mem, wall, cores = calculate_job_resources([1, 2560, 7168, 3584], "uint16", "zarr3", shard_shape_str="512,512,512", axes_order=AXES, is_native_source=False)
+    h, m = (int(x) for x in wall.split(":"))
+    assert h * 60 + m >= 150                                                    # 504 shards x 19 s = 160 min needs room
+    _, wall_native, _ = calculate_job_resources([1, 2560, 7168, 3584], "uint16", "zarr3", shard_shape_str="512,512,512", axes_order=AXES, is_native_source=True)
+    assert int(wall_native.split(":")[0]) * 60 + int(wall_native.split(":")[1]) < h * 60 + m       # native sources keep their quicker estimate

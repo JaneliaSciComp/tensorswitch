@@ -212,7 +212,9 @@ def calculate_wall_time(volume_shape, dtype_str, shard_shape, total_shards, use_
         else:
             # File-decoded (TIFF, ND2, CZI, IMS, HDF5): tifffile/dask decode overhead
             if shard_size_gb < 0.5:
-                minutes_per_shard = 0.083    # ~5 sec
+                # Measured Dec 16 2026 (TIFF sources, 9 cores): 2 s per shard for a fast Fused TIFF (56 GB in 571 s), 13 to 19 s per shard for compressed or large
+                # single-file TIFFs (Ciona 101 GB: 504 shards, over 2 h; the 1 h limit killed it at 193 shards). 0.9 min here is about 19 s once the 2.8 effective cores divide it.
+                minutes_per_shard = 0.9
             elif shard_size_gb < 2.0:
                 minutes_per_shard = 0.25     # ~15 sec
             else:
