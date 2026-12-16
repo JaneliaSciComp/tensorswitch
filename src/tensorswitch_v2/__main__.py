@@ -1567,6 +1567,7 @@ from .utils.resource_utils import calculate_memory as _calculate_memory
 from .utils.resource_utils import calculate_wall_time as _calculate_wall_time
 from .utils.resource_utils import calculate_job_resources as _calculate_job_resources
 from .utils.resource_utils import is_native_source as _is_native_source
+from .utils.resource_utils import file_decoded_memory_gb as _file_decoded_memory_gb, fit_cores_to_memory as _fit_cores_to_memory
 from .utils.output_group import wrap_for_project
 
 
@@ -1802,6 +1803,8 @@ def submit_job(args, return_job_id=False):
 
         if memory_gb is None:
             memory_gb = _calculate_memory(volume_shape, dtype_str, shard_shape, total_shards, use_bioio=use_bioio, output_format=args.output_format)
+            if not is_native:
+                memory_gb = max(memory_gb, _file_decoded_memory_gb(dataset_size_gb))
 
     # Cores first (wall time scales with core count for non-sharded)
     # Non-sharded (Zarr2 / Zarr3 --no_sharding): min 4 cores — many small chunk files
@@ -1829,6 +1832,8 @@ def submit_job(args, return_job_id=False):
     # Add 10% headroom so the job doesn't hit the limit exactly.
     if not is_native:
         memory_gb = int(math.ceil(memory_gb * 1.1 / 5) * 5)
+        if args.cores is None:
+            cores = _fit_cores_to_memory(memory_gb, cores)
 
     # Job name: tsv2_{src_ext}_to_{out_format}_{input_stem}
     input_name = os.path.basename(args.input)

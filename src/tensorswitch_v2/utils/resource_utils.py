@@ -40,6 +40,21 @@ def is_native_source(path: str) -> bool:
     return False
 
 
+def file_decoded_memory_gb(dataset_size_gb: float) -> int:
+    """Memory a file-decoded source (TIFF stacks) needs, which the shard-buffer formula does not see.
+
+    Measured on LSF (Dec 16 2026, embryo channel stacks of one TIFF per channel): the peak grows with the size
+    of the source, 33 GB for 40 to 42 GB of raw data, 36 GB for 53 GB, over 45 GB (killed, TERM_MEMLIMIT) for 56 GB.
+    Ask for the dataset size, capped at 480 GB.
+    """
+    return int(math.ceil(min(dataset_size_gb, 480) / 5) * 5)
+
+
+def fit_cores_to_memory(memory_gb: int, cores: int) -> int:
+    """The cluster gives 15 GB per core: enough cores to hold the memory (the 8 core cap of the sizing does not apply then)."""
+    return max(cores, int(math.ceil(memory_gb / 15)))
+
+
 def calculate_memory(volume_shape, dtype_str, shard_shape, total_shards, use_bioio=False, output_format='zarr3'):
     """Calculate memory in GB for LSF job.
 
@@ -380,6 +395,8 @@ def calculate_job_resources(
 
     # Calculate memory first (needed for Zarr3 sharded core formula)
     memory_gb = calculate_memory(shape, dtype, shard_shape, total_shards, output_format=output_format)
+    if not is_native_source:
+        memory_gb = max(memory_gb, file_decoded_memory_gb(dataset_size_gb))
 
     # Cores: capped at 8 (I/O-bound)
     # Non-sharded (Zarr2 / Zarr3 --no_sharding): min 4 cores — many small chunk files
@@ -401,6 +418,7 @@ def calculate_job_resources(
     # job doesn't hit the limit exactly (observed: 61.5 GB used vs 60 GB limit).
     if not is_native_source:
         memory_gb = int(math.ceil(memory_gb * 1.1 / 5) * 5)
+        cores = fit_cores_to_memory(memory_gb, cores)
 
     return memory_gb, wall_time, cores
 
