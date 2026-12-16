@@ -61,3 +61,10 @@ def test_a_slow_tiff_gets_a_wall_time_that_covers_its_measured_speed():
     assert h * 60 + m >= 150                                                    # 504 shards x 19 s = 160 min needs room
     _, wall_native, _ = calculate_job_resources([1, 2560, 7168, 3584], "uint16", "zarr3", shard_shape_str="512,512,512", axes_order=AXES, is_native_source=True)
     assert int(wall_native.split(":")[0]) * 60 + int(wall_native.split(":")[1]) < h * 60 + m       # native sources keep their quicker estimate
+
+
+def test_a_float32_tiff_gets_a_wall_time_that_covers_its_measured_speed():
+    """#625: 180 shards of 0.5 GB (float32) took 29 s each at 9 cores; its estimate was 1 h and it was killed 32 min short."""
+    _, wall, _ = calculate_job_resources([1, 1000, 4600, 5100], "float32", "zarr3", shard_shape_str="512,512,512", axes_order=["c", "z", "y", "x"], is_native_source=False)
+    h, m = (int(x) for x in wall.split(":"))
+    assert h * 60 + m >= 120

@@ -216,9 +216,9 @@ def calculate_wall_time(volume_shape, dtype_str, shard_shape, total_shards, use_
                 # single-file TIFFs (Ciona 101 GB: 504 shards, over 2 h; the 1 h limit killed it at 193 shards). 0.9 min here is about 19 s once the 2.8 effective cores divide it.
                 minutes_per_shard = 0.9
             elif shard_size_gb < 2.0:
-                minutes_per_shard = 0.25     # ~15 sec
+                minutes_per_shard = 1.5      # float32 nidogen TIFFs, 0.5 GB shards: 29 s per shard at 9 cores (#625, Dec 16 2026), the old 0.25 gave 1 h for 180 shards
             else:
-                minutes_per_shard = 0.5      # ~30 sec
+                minutes_per_shard = 6.0      # the same 3 min per GB for the largest shards
 
         base_minutes = minutes_per_shard * total_shards
 
